@@ -111,3 +111,32 @@ class McpDomainToolRoutingTests(SimpleTestCase):
                 'idempotency_key': 'lqdt-2026-10-21',
             },
         )
+
+    @patch('mcp_gateway.domain_tools.proxy_api_request', new_callable=AsyncMock)
+    def test_portfolio_analysis_passes_instrument_scope_to_performance(self, proxy):
+        proxy.return_value = {'status': 200, 'data': {'scope': 'instrument', 'points': []}}
+        tool = mcp._tool_manager.get_tool('get_portfolio_analysis')
+
+        result = asyncio.run(tool.fn(
+            view='performance',
+            portfolio_id='11111111-1111-1111-1111-111111111111',
+            scope='instrument',
+            instrument_id='22222222-2222-2222-2222-222222222222',
+            date_from='2026-01-01',
+            date_to='2026-01-31',
+        ))
+
+        self.assertEqual(result['scope'], 'instrument')
+        proxy.assert_awaited_once_with(
+            'GET',
+            '/api/v1/investment/portfolios/11111111-1111-1111-1111-111111111111/performance/',
+            query={
+                'display_currency': 'USD',
+                'date_from': '2026-01-01',
+                'date_to': '2026-01-31',
+                'group_by': 'month',
+                'scope': 'instrument',
+                'instrument': '22222222-2222-2222-2222-222222222222',
+            },
+            payload=None,
+        )

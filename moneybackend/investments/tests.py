@@ -736,6 +736,52 @@ class InvestmentModuleIsolationTests(TestCase):
             performance['points'][0]['total_pl_usd'],
         )
 
+    def test_portfolio_performance_instrument_scope_replaces_portfolio_points(self):
+        eth = Instrument.objects.create(type=Instrument.TYPE_CRYPTO, ticker='ETH', name='Ethereum')
+        for instrument, amount in (
+            (self.instrument, Decimal('100.00')),
+            (eth, Decimal('50.00')),
+        ):
+            InvestmentOperation.objects.create(
+                portfolio=self.portfolio,
+                account=self.account,
+                instrument=instrument,
+                operation_type=InvestmentOperation.TYPE_BUY,
+                quantity=Decimal('1.0'),
+                price_usd=amount,
+                amount_usd=amount,
+                date=self._dt(2026, 1, 5),
+            )
+        for instrument, price in (
+            (self.instrument, Decimal('150.00')),
+            (eth, Decimal('60.00')),
+        ):
+            InstrumentPriceSnapshot.objects.create(
+                instrument=instrument,
+                price=price,
+                price_currency='USD',
+                fx_rate_to_usd=Decimal('1'),
+                price_usd=price,
+                captured_at=self._dt(2026, 1, 31),
+            )
+
+        performance = calculate_portfolio_performance(
+            self.portfolio,
+            date_from=date(2026, 1, 1),
+            date_to=date(2026, 1, 31),
+            group_by='month',
+            scope='instrument',
+            instrument_id=eth.id,
+        )
+
+        self.assertEqual(performance['scope'], 'instrument')
+        self.assertEqual(performance['opening']['current_value_usd'], Decimal('0.00'))
+        self.assertEqual(len(performance['points']), 1)
+        self.assertEqual(performance['points'][0]['current_value_usd'], Decimal('60.00'))
+        self.assertEqual(performance['points'][0]['total_pl_usd'], Decimal('10.00'))
+        self.assertEqual(len(performance['instrument_series']), 1)
+        self.assertEqual(performance['instrument_series'][0]['instrument_id'], str(eth.id))
+
     def test_rebuild_portfolio_snapshots_creates_daily_snapshots(self):
         InvestmentOperation.objects.create(
             portfolio=self.portfolio,

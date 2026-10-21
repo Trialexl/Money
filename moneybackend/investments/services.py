@@ -672,16 +672,40 @@ def calculate_portfolio_performance(
         raise ValueError('group_by must be day or month.')
     if scope not in {'portfolio', 'instrument', 'all'}:
         raise ValueError('scope must be portfolio, instrument or all.')
+    if scope == 'instrument' and instrument_id is None:
+        raise ValueError('instrument_id is required for instrument scope.')
     display_currency = (display_currency or 'USD').strip().upper()
 
     start_dt = _aware_datetime(date_from)
     opening_cutoff = start_dt - timedelta(microseconds=1)
-    opening = _performance_totals_for_cutoff(
-        portfolio,
-        opening_cutoff,
-        label='Старт',
-        display_currency=display_currency,
-    )
+    if scope == 'instrument':
+        opening_rows = _performance_instrument_points_for_cutoff(
+            portfolio,
+            opening_cutoff,
+            label='Старт',
+            period_start=date_from,
+            period_end=date_from,
+            display_currency=display_currency,
+            instrument_id=instrument_id,
+        )
+        opening = (
+            opening_rows[0]['point']
+            if opening_rows
+            else _empty_performance_point(
+                portfolio,
+                opening_cutoff,
+                label='Старт',
+                display_currency=display_currency,
+                instrument_id=instrument_id,
+            )
+        )
+    else:
+        opening = _performance_totals_for_cutoff(
+            portfolio,
+            opening_cutoff,
+            label='Старт',
+            display_currency=display_currency,
+        )
     opening.update({
         'date': date_from.isoformat(),
         'period_start': None,
@@ -744,6 +768,7 @@ def calculate_portfolio_performance(
                 'period_end': period_end.isoformat(),
             })
 
+        scoped_point = None
         if scope in {'instrument', 'all'}:
             if snapshot is not None:
                 instrument_rows = _performance_instrument_points_from_snapshot(
@@ -769,6 +794,8 @@ def calculate_portfolio_performance(
                     fx_max_age_days=0,
                 )
             for instrument_row in instrument_rows:
+                if scope == 'instrument':
+                    scoped_point = instrument_row['point']
                 series = instrument_series[instrument_row['instrument_id']]
                 series['instrument_id'] = instrument_row['instrument_id']
                 series['instrument_ticker'] = instrument_row['instrument_ticker']
@@ -778,7 +805,9 @@ def calculate_portfolio_performance(
                 else:
                     series['missing_points'].append(instrument_row['point'])
 
-        if not point['valuation_complete'] or not _performance_point_has_state(point):
+        if scope == 'instrument':
+            point = scoped_point
+        if point is None or not point['valuation_complete'] or not _performance_point_has_state(point):
             continue
         points.append(point)
 
@@ -796,6 +825,36 @@ def calculate_portfolio_performance(
             key=lambda series: series['instrument_ticker'],
         ),
     }
+
+
+def _empty_performance_point(
+    portfolio,
+    cutoff,
+    *,
+    label,
+    display_currency,
+    instrument_id=None,
+):
+    point = {
+        'label': label,
+        'cost_basis_usd': ZERO_AMOUNT,
+        'current_value_usd': ZERO_AMOUNT,
+        'realized_pl_usd': ZERO_AMOUNT,
+        'unrealized_pl_usd': ZERO_AMOUNT,
+        'total_pl_usd': ZERO_AMOUNT,
+        'bought_usd': ZERO_AMOUNT,
+        'sold_usd': ZERO_AMOUNT,
+        'valuation_complete': True,
+        'missing_reason': None,
+    }
+    _apply_display_currency(
+        point,
+        cutoff,
+        display_currency,
+        portfolio=portfolio,
+        instrument_id=instrument_id,
+    )
+    return point
 
 
 def _fresh_portfolio_snapshot(portfolio, snapshot_date, cutoff):
