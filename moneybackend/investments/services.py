@@ -16,6 +16,8 @@ from .price_providers import PriceProviderError, get_price_provider
 logger = logging.getLogger(__name__)
 
 ZERO_AMOUNT = Decimal('0')
+MONEY_QUANT = Decimal('0.01')
+PRICE_QUANT = Decimal('0.00000001')
 PERFORMANCE_MONEY_FIELDS = (
     'cost_basis',
     'current_value',
@@ -46,7 +48,13 @@ class PositionState:
 
 
 def _money(value):
-    return (value or ZERO_AMOUNT).quantize(Decimal('0.01'))
+    return Decimal(value or ZERO_AMOUNT).quantize(MONEY_QUANT)
+
+
+def _unit_price(value):
+    if value is None:
+        return None
+    return Decimal(value).quantize(PRICE_QUANT)
 
 
 def _percent(value):
@@ -63,6 +71,11 @@ def _snapshot_decimal(value):
 
 def _snapshot_money(value):
     return str(_money(value))
+
+
+def _snapshot_unit_price(value):
+    value = _unit_price(value)
+    return str(value) if value is not None else None
 
 
 def _snapshot_datetime(value):
@@ -193,7 +206,7 @@ def calculate_positions(
             cutoff_date = _date_part(price_cutoff)
             if snapshot_date is None or cutoff_date is None or snapshot_date < cutoff_date - timedelta(days=price_max_age_days):
                 snapshot = None
-        latest_price_usd = _money(snapshot.price_usd) if snapshot is not None else None
+        latest_price_usd = _unit_price(snapshot.price_usd) if snapshot is not None else None
         current_value_usd = _money(latest_price_usd * state.quantity) if latest_price_usd is not None and state.quantity != ZERO_AMOUNT else None
         unrealized_pl_usd = _money(current_value_usd - state.cost_basis_usd) if current_value_usd is not None else None
         total_pl_usd = _money(state.realized_pl_usd + (unrealized_pl_usd or ZERO_AMOUNT))
@@ -206,8 +219,10 @@ def calculate_positions(
             'instrument_name': state.instrument_name,
             'quantity': state.quantity,
             'cost_basis_usd': _money(state.cost_basis_usd),
-            'average_buy_price_usd': _money(state.average_buy_price_usd),
+            'average_buy_price_usd': _unit_price(state.average_buy_price_usd),
             'latest_price_usd': latest_price_usd,
+            '_latest_price': _unit_price(snapshot.price) if snapshot is not None else None,
+            '_latest_price_currency': snapshot.price_currency if snapshot is not None else None,
             'latest_price_at': snapshot.captured_at if snapshot is not None else None,
             'current_value_usd': current_value_usd,
             'realized_pl_usd': _money(state.realized_pl_usd),
@@ -544,7 +559,7 @@ def get_market_data_health(*, max_age_days=2, as_of=None):
             'status': item_status,
             'latest_at': snapshot.captured_at if snapshot is not None else None,
             'age_days': (as_of_date - snapshot_date).days if snapshot_date is not None else None,
-            'price_usd': _money(snapshot.price_usd) if snapshot is not None else None,
+            'price_usd': _unit_price(snapshot.price_usd) if snapshot is not None else None,
             'source': snapshot.source if snapshot is not None else None,
             'uses_fallback': item_status == 'stale',
         })
@@ -636,7 +651,7 @@ def _serialize_snapshot_position(position):
         'bought_usd': _snapshot_money(position['bought_usd']),
         'sold_usd': _snapshot_money(position['sold_usd']),
         'valuation_complete': not (position['current_value_usd'] is None and position['quantity'] != ZERO_AMOUNT),
-        'latest_price_usd': _snapshot_money(position['latest_price_usd']) if position['latest_price_usd'] is not None else None,
+        'latest_price_usd': _snapshot_unit_price(position['latest_price_usd']),
         'latest_price_at': _snapshot_datetime(position['latest_price_at']),
     }
 
@@ -1143,16 +1158,20 @@ def _display_position(portfolio, position, cutoff, display_currency, *, fx_max_a
         instrument_id=position['instrument_id'],
         fx_max_age_days=fx_max_age_days,
     )
-    result['latest_price_display'] = (
-        _money(position['latest_price_usd'] * fx_rate)
-        if position['latest_price_usd'] is not None
-        else None
-    )
-    result['current_value_display'] = (
-        _money(position['current_value_usd'] * fx_rate)
-        if position['current_value_usd'] is not None
-        else None
-    )
+    if position.get('_latest_price_currency') == currency and position.get('_latest_price') is not None:
+        result['latest_price_display'] = position['_latest_price']
+        result['current_value_display'] = _money(position['_latest_price'] * position['quantity'])
+    else:
+        result['latest_price_display'] = (
+            _unit_price(position['latest_price_usd'] * fx_rate)
+            if position['latest_price_usd'] is not None
+            else None
+        )
+        result['current_value_display'] = (
+            _money(position['latest_price_usd'] * position['quantity'] * fx_rate)
+            if position['latest_price_usd'] is not None
+            else None
+        )
     if not historical_totals['complete']:
         result['display_valuation_complete'] = False
         for field in ('cost_basis_display', 'average_buy_price_display', 'realized_pl_display', 'unrealized_pl_display', 'total_pl_display', 'bought_display', 'sold_display'):
@@ -1161,7 +1180,7 @@ def _display_position(portfolio, position, cutoff, display_currency, *, fx_max_a
 
     result['cost_basis_display'] = historical_totals['cost_basis']
     result['average_buy_price_display'] = (
-        _money(result['cost_basis_display'] / position['quantity'])
+        _unit_price(result['cost_basis_display'] / position['quantity'])
         if position['quantity'] != ZERO_AMOUNT
         else ZERO_AMOUNT
     )
@@ -1271,6 +1290,15 @@ def display_money_for_date(amount, value_date, display_currency, *, fx_max_age_d
         'fx_rate_at': fx_snapshot.captured_at if fx_snapshot is not None else None,
         'amount_display': _money(amount * fx_rate) if fx_rate is not None else None,
     }
+
+
+def display_unit_price_for_date(price, value_date, display_currency, *, fx_max_age_days=None):
+    result = display_money_for_date(price, value_date, display_currency, fx_max_age_days=fx_max_age_days)
+    amount_display = result['amount_display']
+    if amount_display is not None:
+        rate = result['fx_rate_to_display'] or Decimal('1')
+        result['amount_display'] = _unit_price(Decimal(price or ZERO_AMOUNT) * rate)
+    return result
 
 
 def _historical_display_totals_for_cutoff(portfolio, cutoff, display_currency, *, instrument_id=None, fx_max_age_days=None):
@@ -1465,7 +1493,7 @@ def refresh_price_snapshots(*, price_provider=None, fx_provider=None, instrument
                 'price': str(price_quote.price),
                 'price_currency': price_currency,
                 'fx_rate_to_usd': str(fx_rate),
-                'price_usd': f'{snapshot.price_usd:.2f}',
+                'price_usd': f'{snapshot.price_usd:.8f}',
                 'source': price_quote.source,
             })
         except (PriceProviderError, FxRateProviderError) as exc:
@@ -1534,7 +1562,7 @@ def backfill_price_snapshots(*, date_from, date_to, price_provider=None, fx_prov
             'price': str(price_quote.price),
             'price_currency': price_currency,
             'fx_rate_to_usd': str(fx_rate),
-            'price_usd': f'{snapshot.price_usd:.2f}',
+            'price_usd': f'{snapshot.price_usd:.8f}',
             'source': price_quote.source,
         })
 
@@ -1623,7 +1651,7 @@ def _upsert_price_snapshot(*, instrument, price_quote, captured_at, price_curren
         .order_by('-created_at')
         .first()
     )
-    price_usd = _money(price_quote.price * fx_rate_to_usd)
+    price_usd = _unit_price(price_quote.price * fx_rate_to_usd)
     if existing is not None:
         existing.captured_at = captured_at
         existing.price = price_quote.price

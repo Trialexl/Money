@@ -1,15 +1,19 @@
 import api from "@/lib/api"
 import { fromApiAmount, fromApiDateTime, toApiAmount, toApiDateTime } from "@/types"
 
-export type InstrumentType = "crypto" | "stock" | "bond"
+export type InstrumentType = "crypto" | "stock" | "bond" | "fund" | "etf"
 export type InvestmentOperationType = "buy" | "sell" | "transfer_instrument" | "correction"
 
 export interface Instrument {
   id: string
   type: InstrumentType
   ticker: string
+  isin?: string | null
+  isin_verified?: boolean
   name: string
   provider_symbol: string
+  provider_market: string
+  provider_board: string
   quote_currency: string
   precision: number
   is_active: boolean
@@ -263,8 +267,12 @@ function mapInstrument(raw: any): Instrument {
     id: raw.id,
     type: raw.type,
     ticker: raw.ticker ?? "",
+    isin: raw.isin ?? null,
+    isin_verified: !!raw.isin_verified,
     name: raw.name ?? "",
     provider_symbol: raw.provider_symbol ?? "",
+    provider_market: raw.provider_market ?? "",
+    provider_board: raw.provider_board ?? "",
     quote_currency: raw.quote_currency ?? "USD",
     precision: Number(raw.precision ?? 8),
     is_active: !!raw.is_active,
@@ -535,7 +543,7 @@ function toPricePayload(payload: Partial<InstrumentPriceSnapshotPayload>) {
     captured_at: toApiDateTime(payload.captured_at),
     price: payload.price === undefined ? undefined : payload.price.toString(),
     fx_rate_to_usd: payload.fx_rate_to_usd === undefined ? undefined : payload.fx_rate_to_usd.toString(),
-    price_usd: toApiAmount(payload.price_usd),
+    price_usd: payload.price_usd === undefined ? undefined : payload.price_usd.toFixed(8),
   }
 }
 

@@ -79,3 +79,35 @@ class McpDomainToolRoutingTests(SimpleTestCase):
                 'wallet_in': '22222222-2222-2222-2222-222222222222',
             },
         )
+
+    @patch('mcp_gateway.domain_tools.proxy_api_request', new_callable=AsyncMock)
+    def test_record_market_data_maps_strict_price_contract(self, proxy):
+        proxy.return_value = {'status': 201, 'data': {'id': 'price-created'}}
+        tool = mcp._tool_manager.get_tool('record_market_data')
+
+        result = asyncio.run(tool.fn(
+            kind='price',
+            instrument_id='11111111-1111-1111-1111-111111111111',
+            captured_at='2026-10-21T12:00:00+03:00',
+            price='2.11410000',
+            price_currency='RUB',
+            fx_rate_to_usd='0.01206449',
+            source='manual',
+            idempotency_key='lqdt-2026-10-21',
+        ))
+
+        self.assertEqual(result, {'id': 'price-created'})
+        proxy.assert_awaited_once_with(
+            'POST',
+            '/api/v1/investment/prices/',
+            query=None,
+            payload={
+                'instrument': '11111111-1111-1111-1111-111111111111',
+                'captured_at': '2026-10-21T12:00:00+03:00',
+                'price': '2.11410000',
+                'price_currency': 'RUB',
+                'fx_rate_to_usd': '0.01206449',
+                'source': 'manual',
+                'idempotency_key': 'lqdt-2026-10-21',
+            },
+        )

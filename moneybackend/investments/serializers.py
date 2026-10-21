@@ -15,11 +15,13 @@ from .models import (
     SUPPORTED_CURRENCIES,
 )
 from .services import (
+    PRICE_QUANT,
     apply_portfolio_display_currency,
     calculate_instrument_quantity,
     calculate_portfolio_totals,
     calculate_positions,
     display_money_for_date,
+    display_unit_price_for_date,
 )
 
 
@@ -48,21 +50,28 @@ class InstrumentSerializer(serializers.ModelSerializer):
             'id',
             'type',
             'ticker',
+            'isin',
+            'isin_verified',
             'name',
             'provider_symbol',
+            'provider_market',
+            'provider_board',
             'quote_currency',
             'precision',
             'is_active',
             'created_at',
             'updated_at',
         ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'isin_verified', 'created_at', 'updated_at']
 
     def validate_ticker(self, value):
         return (value or '').strip().upper()
 
     def validate_provider_symbol(self, value):
         return (value or '').strip()
+
+    def validate_isin(self, value):
+        return (value or '').strip().upper() or None
 
     def validate_quote_currency(self, value):
         return _normalize_currency(value)
@@ -85,6 +94,7 @@ class InstrumentPriceSnapshotSerializer(serializers.ModelSerializer):
             'fx_rate_to_usd',
             'price_usd',
             'source',
+            'idempotency_key',
             'created_at',
         ]
         read_only_fields = ['id', 'instrument_ticker', 'instrument_name', 'created_at']
@@ -113,7 +123,7 @@ class InstrumentPriceSnapshotSerializer(serializers.ModelSerializer):
             price_usd is None or price_usd <= 0 or 'price' in attrs or 'fx_rate_to_usd' in attrs
         )
         if should_recalculate_price_usd:
-            attrs['price_usd'] = (price * fx_rate_to_usd).quantize(Decimal('0.01'))
+            attrs['price_usd'] = (price * fx_rate_to_usd).quantize(PRICE_QUANT)
         elif price_usd <= 0:
             raise serializers.ValidationError({'price_usd': 'Укажите положительную цену в USD.'})
 
@@ -288,6 +298,7 @@ class InvestmentOperationSerializer(serializers.ModelSerializer):
             'amount_display',
             'fee_display',
             'comment',
+            'idempotency_key',
             'deleted',
             'posted',
             'created_at',
@@ -328,7 +339,7 @@ class InvestmentOperationSerializer(serializers.ModelSerializer):
         cache_key = (obj.pk, currency)
         if cache_key not in cache:
             amount_info = display_money_for_date(obj.amount_usd, obj.date, currency)
-            price_info = display_money_for_date(obj.price_usd, obj.date, currency) if obj.price_usd is not None else {
+            price_info = display_unit_price_for_date(obj.price_usd, obj.date, currency) if obj.price_usd is not None else {
                 'amount_display': None,
             }
             fee_info = display_money_for_date(obj.fee_usd, obj.date, currency)
@@ -428,8 +439,8 @@ class InvestmentPositionSerializer(serializers.Serializer):
     instrument_name = serializers.CharField()
     quantity = serializers.DecimalField(max_digits=24, decimal_places=10)
     cost_basis_usd = serializers.DecimalField(max_digits=18, decimal_places=2)
-    average_buy_price_usd = serializers.DecimalField(max_digits=18, decimal_places=2)
-    latest_price_usd = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
+    average_buy_price_usd = serializers.DecimalField(max_digits=24, decimal_places=8)
+    latest_price_usd = serializers.DecimalField(max_digits=24, decimal_places=8, allow_null=True)
     latest_price_at = serializers.DateTimeField(allow_null=True)
     current_value_usd = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True)
     realized_pl_usd = serializers.DecimalField(max_digits=18, decimal_places=2)
@@ -443,8 +454,8 @@ class InvestmentPositionSerializer(serializers.Serializer):
     fx_rate_at = serializers.DateTimeField(allow_null=True, required=False)
     display_valuation_complete = serializers.BooleanField(required=False)
     cost_basis_display = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True, required=False)
-    average_buy_price_display = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True, required=False)
-    latest_price_display = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True, required=False)
+    average_buy_price_display = serializers.DecimalField(max_digits=24, decimal_places=8, allow_null=True, required=False)
+    latest_price_display = serializers.DecimalField(max_digits=24, decimal_places=8, allow_null=True, required=False)
     current_value_display = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True, required=False)
     realized_pl_display = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True, required=False)
     unrealized_pl_display = serializers.DecimalField(max_digits=18, decimal_places=2, allow_null=True, required=False)

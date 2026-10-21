@@ -3,6 +3,7 @@ from decimal import Decimal
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 
 from django.test import SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
@@ -34,6 +35,7 @@ from .price_providers import (
     get_price_provider,
 )
 from .services import (
+    apply_portfolio_display_currency,
     calculate_portfolio_performance,
     calculate_positions,
     calculate_portfolio_totals,
@@ -229,6 +231,50 @@ class InvestmentModuleIsolationTests(TestCase):
         self.assertEqual(positions[0]['total_pl_usd'], Decimal('50.00'))
         self.assertEqual(positions[0]['return_percent'], Decimal('50.00'))
         self.assertEqual(positions[0]['allocation_percent'], Decimal('100.00'))
+
+    def test_lqdt_unit_price_keeps_eight_decimal_places(self):
+        instrument = Instrument.objects.create(
+            type=Instrument.TYPE_FUND,
+            ticker='LQDT',
+            isin='RU000A1014L8',
+            name='БПИФ Ликвидность УК ВИМ',
+            provider_symbol='LQDT',
+            quote_currency='RUB',
+        )
+        quantity = Decimal('24362')
+        InvestmentOperation.objects.create(
+            portfolio=self.portfolio,
+            account=self.account,
+            instrument=instrument,
+            operation_type=InvestmentOperation.TYPE_BUY,
+            quantity=quantity,
+            price_usd=Decimal('0.02500000'),
+            amount_usd=Decimal('608.99'),
+            date=timezone.now(),
+        )
+        InstrumentPriceSnapshot.objects.create(
+            instrument=instrument,
+            price=Decimal('2.11410000'),
+            price_currency='RUB',
+            fx_rate_to_usd=Decimal('0.01206449'),
+            price_usd=Decimal('0.02550554'),
+            captured_at=timezone.now(),
+        )
+        FxRateSnapshot.objects.create(
+            base_currency='USD',
+            quote_currency='RUB',
+            rate=Decimal('82.88829035'),
+            captured_at=timezone.now(),
+        )
+
+        positions = calculate_positions(self.portfolio)
+        self.assertEqual(positions[0]['latest_price_usd'], Decimal('0.02550554'))
+        self.assertEqual(positions[0]['current_value_usd'], Decimal('621.37'))
+
+        totals = calculate_portfolio_totals(self.portfolio)
+        displayed = apply_portfolio_display_currency(self.portfolio, totals, 'RUB')
+        position = next(row for row in displayed['positions'] if row['instrument_ticker'] == 'LQDT')
+        self.assertEqual(position['current_value_display'], Decimal('51503.70'))
 
     def test_dividend_increases_realized_pl_without_money_movement(self):
         InvestmentOperation.objects.create(
@@ -749,6 +795,31 @@ class InvestmentModuleIsolationTests(TestCase):
         snapshots = InvestmentPortfolioSnapshot.objects.filter(portfolio=self.portfolio).order_by('snapshot_date')
         self.assertEqual([snapshot.snapshot_date for snapshot in snapshots], [date(2026, 1, 1), date(2026, 1, 2)])
 
+    def test_operation_api_reuses_idempotency_key(self):
+        payload = {
+            'portfolio': str(self.portfolio.id),
+            'account': str(self.account.id),
+            'instrument': str(self.instrument.id),
+            'operation_type': InvestmentOperation.TYPE_BUY,
+            'date': timezone.now().isoformat(),
+            'quantity': '1.0000000000',
+            'price_usd': '100.00000000',
+            'amount_usd': '100.00',
+            'fee_usd': '0.00',
+            'idempotency_key': 'mcp-investment-INV080',
+        }
+
+        first = self.client.post('/api/v1/investment/operations/', payload, format='json')
+        second = self.client.post('/api/v1/investment/operations/', payload, format='json')
+
+        self.assertEqual(first.status_code, 201)
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.data['id'], first.data['id'])
+        self.assertEqual(
+            InvestmentOperation.objects.filter(idempotency_key='mcp-investment-INV080').count(),
+            1,
+        )
+
     def test_operation_api_display_amounts_use_operation_date_fx(self):
         FxRateSnapshot.objects.create(
             captured_at=self._dt(2026, 1, 1),
@@ -911,7 +982,7 @@ class InvestmentModuleIsolationTests(TestCase):
         self.assertEqual(response.data['snapshot_id'], str(snapshot.id))
         self.assertEqual(response.data['snapshot_date'], '2026-01-20')
         self.assertEqual(response.data['stale_days'], 5)
-        self.assertEqual(response.data['price_usd'], '120.00')
+        self.assertEqual(response.data['price_usd'], '120.00000000')
 
     def test_portfolio_performance_endpoint_returns_period_series(self):
         InvestmentOperation.objects.create(
@@ -1551,6 +1622,100 @@ class InvestmentPriceProviderTests(SimpleTestCase):
         self.assertEqual(quote.price, Decimal('312.45'))
         self.assertEqual(quote.price_currency, 'RUB')
         self.assertEqual(quote.source, 'moex')
+
+    def test_moex_provider_retries_transient_network_errors(self):
+        payload = json.dumps({
+            'marketdata': {
+                'columns': ['SECID', 'LAST'],
+                'data': [['LQDT', '2.1141']],
+            },
+        })
+        attempts = []
+        delays = []
+
+        def opener(request, timeout=None):
+            attempts.append(request.full_url)
+            if len(attempts) < 3:
+                raise URLError(TimeoutError('TLS handshake timed out'))
+            return _FakeProviderResponse(payload)
+
+        instrument = SimpleNamespace(
+            id='lqdt-id',
+            type='fund',
+            provider_symbol='LQDT',
+            ticker='LQDT',
+            quote_currency='RUB',
+        )
+        provider = MoexPriceProvider(
+            base_url='https://moex.example/iss',
+            board='TQBR',
+            opener=opener,
+            max_attempts=3,
+            sleep=delays.append,
+            random_value=lambda: 0,
+        )
+
+        quote = provider.get_price(instrument)
+
+        self.assertEqual(quote.price, Decimal('2.1141'))
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(delays, [Decimal('0.5'), Decimal('1.0')])
+
+    def test_moex_provider_does_not_retry_permanent_http_error(self):
+        attempts = []
+
+        def opener(request, timeout=None):
+            attempts.append(request.full_url)
+            raise HTTPError(request.full_url, 404, 'Not found', {}, None)
+
+        instrument = SimpleNamespace(
+            id='bad-id',
+            type='fund',
+            provider_symbol='UNKNOWN',
+            ticker='UNKNOWN',
+            quote_currency='RUB',
+        )
+        provider = MoexPriceProvider(
+            base_url='https://moex.example/iss',
+            board='TQBR',
+            opener=opener,
+            max_attempts=4,
+            sleep=lambda _delay: None,
+        )
+
+        with self.assertRaises(PriceProviderError):
+            provider.get_price(instrument)
+        self.assertEqual(len(attempts), 1)
+
+    def test_moex_provider_resolves_lqdt_by_isin_not_vtbl(self):
+        def payload(url):
+            if '/iss/securities.json?' in url:
+                return json.dumps({
+                    'securities': {
+                        'columns': ['secid', 'shortname', 'isin', 'is_traded', 'primary_boardid'],
+                        'data': [
+                            ['VTBL', 'Старый фонд', 'RU000A103WS4', 0, 'TQIF'],
+                            ['LQDT', 'БПИФ Ликвидность УК ВИМ', 'RU000A1014L8', 1, 'TQBR'],
+                        ],
+                    },
+                })
+            return json.dumps({
+                'boards': {
+                    'columns': ['boardid', 'is_traded', 'is_primary', 'currencyid', 'market'],
+                    'data': [['TQBR', 1, 1, 'RUB', 'shares']],
+                },
+            })
+
+        provider = MoexPriceProvider(
+            base_url='https://moex.example/iss',
+            opener=_FakeOpener(payload),
+        )
+
+        identity = provider.resolve_security_by_isin('RU000A1014L8')
+
+        self.assertEqual(identity['ticker'], 'LQDT')
+        self.assertEqual(identity['board'], 'TQBR')
+        self.assertEqual(identity['market'], 'shares')
 
     def test_moex_provider_reads_historical_stock_prices(self):
         opener = _FakeOpener(json.dumps({

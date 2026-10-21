@@ -811,6 +811,7 @@ def register_domain_tools(mcp: FastMCP) -> None:
         fee_usd: str = '0.00',
         account_to_id: str | None = None,
         comment: str = '',
+        idempotency_key: str | None = None,
     ) -> Any:
         """Create one investment operation using decimal strings for numeric values."""
         return await _call(
@@ -828,6 +829,7 @@ def register_domain_tools(mcp: FastMCP) -> None:
                 amount_usd=amount_usd,
                 fee_usd=fee_usd,
                 comment=comment,
+                idempotency_key=idempotency_key,
             ),
         )
 
@@ -852,12 +854,51 @@ def register_domain_tools(mcp: FastMCP) -> None:
         )
 
     @mcp.tool(annotations=WRITE)
-    async def record_market_data(kind: MarketDataKind, data: dict[str, Any]) -> Any:
-        """Record market data. Price fields: instrument, captured_at, price, price_currency, fx_rate_to_usd, source. FX fields: captured_at, base_currency, quote_currency, rate, source."""
+    async def record_market_data(
+        kind: MarketDataKind,
+        captured_at: str,
+        source: str = 'manual',
+        instrument_id: str | None = None,
+        price: str | None = None,
+        price_currency: str | None = None,
+        fx_rate_to_usd: str | None = None,
+        base_currency: str | None = None,
+        quote_currency: str | None = None,
+        rate: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> Any:
+        """Record one price or FX snapshot using explicit fields. For kind="price", provide instrument_id, price, price_currency, and fx_rate_to_usd; price_usd is calculated by FrontMoney. For kind="fx_rate", provide base_currency, quote_currency, and rate."""
+        if kind == 'price':
+            if not all((instrument_id, price, price_currency, fx_rate_to_usd)):
+                raise ValueError(
+                    'For kind="price" provide instrument_id, price, price_currency, and fx_rate_to_usd.'
+                )
+            payload = {
+                'instrument': _uuid(instrument_id, 'instrument_id'),
+                'captured_at': captured_at,
+                'price': price,
+                'price_currency': price_currency,
+                'fx_rate_to_usd': fx_rate_to_usd,
+                'source': source,
+                'idempotency_key': idempotency_key,
+            }
+        else:
+            if not all((base_currency, quote_currency, rate)):
+                raise ValueError(
+                    'For kind="fx_rate" provide base_currency, quote_currency, and rate.'
+                )
+            payload = {
+                'captured_at': captured_at,
+                'base_currency': base_currency,
+                'quote_currency': quote_currency,
+                'rate': rate,
+                'source': source,
+            }
+        payload = _without_none(**payload)
         return await _call(
             'POST',
             MARKET_DATA_PATHS[kind],
-            payload=_require_data(data),
+            payload=payload,
         )
 
     @mcp.tool(annotations=DESTRUCTIVE)

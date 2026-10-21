@@ -193,6 +193,13 @@ function formatCurrencyValue(amount: number, currency: DisplayCurrency) {
   }).format(amount)} ${currency}`
 }
 
+function formatUnitPrice(amount: number, currency: DisplayCurrency) {
+  return `${new Intl.NumberFormat("ru-RU", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 8,
+  }).format(amount)} ${currency}`
+}
+
 function formatCompactChartValue(amount: number) {
   return new Intl.NumberFormat("ru-RU", {
     notation: "compact",
@@ -1246,7 +1253,7 @@ export default function InvestmentReportsPage() {
                     return [
                       `Индекс: ${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(indexValue)}`,
                       `изменение: ${delta >= 0 ? "+" : ""}${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(delta)}%`,
-                      price === null || price === undefined ? null : `цена: ${formatCurrencyValue(price, displayCurrency)}`,
+                      price === null || price === undefined ? null : `цена: ${formatUnitPrice(price, displayCurrency)}`,
                     ].filter(Boolean).join(" · ")
                   }}
                 />
@@ -1300,7 +1307,7 @@ export default function InvestmentReportsPage() {
                         </div>
                       </td>
                       <td className="py-3 pr-4 text-right tabular-nums">
-                        {item.price === null || item.price === undefined ? "нет цены" : formatCurrencyValue(item.price, displayCurrency)}
+                        {item.price === null || item.price === undefined ? "нет цены" : formatUnitPrice(item.price, displayCurrency)}
                       </td>
                       <td className={item.totalPl !== null && item.totalPl !== undefined && item.totalPl < 0 ? "py-3 pr-4 text-right text-destructive tabular-nums" : "py-3 pr-4 text-right text-emerald-600 tabular-nums"}>
                         {item.totalPl === null || item.totalPl === undefined ? "нет P/L" : formatCurrencyValue(item.totalPl, displayCurrency)}
@@ -1465,7 +1472,7 @@ function InstrumentLegend({
                       {item.ticker}
                     </span>
                     <span className="text-sm font-semibold tabular-nums">
-                      {item.price === null || item.price === undefined ? "нет цены" : formatCurrencyValue(item.price, displayCurrency)}
+                      {item.price === null || item.price === undefined ? "нет цены" : formatUnitPrice(item.price, displayCurrency)}
                     </span>
                   </div>
                   <div className="mt-1 truncate text-xs text-muted-foreground">

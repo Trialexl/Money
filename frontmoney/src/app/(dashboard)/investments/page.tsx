@@ -62,6 +62,8 @@ const instrumentTypeLabels: Record<InstrumentType, string> = {
   crypto: "Крипто",
   stock: "Акция",
   bond: "Облигация",
+  fund: "Фонд",
+  etf: "ETF",
 }
 
 const rebalanceActionLabels: Record<string, string> = {
@@ -197,6 +199,13 @@ function formatCurrencyValue(amount: number, currency: DisplayCurrency) {
   return `${new Intl.NumberFormat("ru-RU", {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
+  }).format(amount)} ${currency}`
+}
+
+function formatUnitPrice(amount: number, currency: DisplayCurrency) {
+  return `${new Intl.NumberFormat("ru-RU", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 8,
   }).format(amount)} ${currency}`
 }
 
@@ -1288,7 +1297,11 @@ export default function InvestmentsPage() {
                         </td>
                         <td className="py-3 pr-4 text-right tabular-nums">{position.quantity}</td>
                         <td className="py-3 pr-4 text-right tabular-nums">{displayMoney(position.cost_basis_display)}</td>
-                        <td className="py-3 pr-4 text-right tabular-nums">{displayMoney(position.average_buy_price_display)}</td>
+                        <td className="py-3 pr-4 text-right tabular-nums">
+                          {position.average_buy_price_display === null || position.average_buy_price_display === undefined
+                            ? "нет курса"
+                            : formatUnitPrice(position.average_buy_price_display, displayCurrency)}
+                        </td>
                         <td className="py-3 pr-4 text-right tabular-nums">
                           {position.latest_price_usd === null || position.latest_price_usd === undefined ? (
                             <Button variant="ghost" size="sm" onClick={() => openDialog({ type: "price", mode: "create", item: instruments.find((item) => item.id === position.instrument_id) })}>
@@ -1296,7 +1309,11 @@ export default function InvestmentsPage() {
                             </Button>
                           ) : (
                             <div>
-                              <div>{displayMoney(position.latest_price_display)}</div>
+                              <div>
+                                {position.latest_price_display === null || position.latest_price_display === undefined
+                                  ? "нет курса"
+                                  : formatUnitPrice(position.latest_price_display, displayCurrency)}
+                              </div>
                               <div className="text-xs text-muted-foreground">{position.latest_price_at ? formatDate(position.latest_price_at) : ""}</div>
                             </div>
                           )}
@@ -1715,8 +1732,11 @@ function InstrumentForm({
 }) {
   const [type, setType] = useState<InstrumentType>(instrument?.type ?? "crypto")
   const [ticker, setTicker] = useState(instrument?.ticker ?? "")
+  const [isin, setIsin] = useState(instrument?.isin ?? "")
   const [name, setName] = useState(instrument?.name ?? "")
   const [providerSymbol, setProviderSymbol] = useState(instrument?.provider_symbol ?? "")
+  const [providerMarket, setProviderMarket] = useState(instrument?.provider_market ?? "")
+  const [providerBoard, setProviderBoard] = useState(instrument?.provider_board ?? "")
   const [quoteCurrency, setQuoteCurrency] = useState(instrument?.quote_currency ?? "USD")
   const [precision, setPrecision] = useState(String(instrument?.precision ?? 8))
   const [isActive, setIsActive] = useState(instrument?.is_active ?? true)
@@ -1726,8 +1746,11 @@ function InstrumentForm({
     onSubmit({
       type,
       ticker: ticker.trim().toUpperCase(),
+      isin: isin.trim().toUpperCase() || null,
       name: name.trim(),
       provider_symbol: providerSymbol.trim() || ticker.trim().toUpperCase(),
+      provider_market: providerMarket.trim().toLowerCase(),
+      provider_board: providerBoard.trim().toUpperCase(),
       quote_currency: quoteCurrency.trim().toUpperCase() || "USD",
       precision: Math.max(0, Math.trunc(parseFormNumber(precision, 8))),
       is_active: isActive,
@@ -1745,17 +1768,28 @@ function InstrumentForm({
             <SelectItem value="crypto">Криптовалюта</SelectItem>
             <SelectItem value="stock">Акция</SelectItem>
             <SelectItem value="bond">Облигация</SelectItem>
+            <SelectItem value="fund">Фонд</SelectItem>
+            <SelectItem value="etf">ETF</SelectItem>
           </SelectContent>
         </Select>
       </FormField>
       <FormField label="Тикер">
         <Input value={ticker} onChange={(event) => setTicker(event.target.value)} required placeholder="BTC" />
       </FormField>
+      <FormField label="ISIN">
+        <Input value={isin} onChange={(event) => setIsin(event.target.value)} maxLength={12} placeholder="RU000A1014L8" />
+      </FormField>
       <FormField label="Название">
         <Input value={name} onChange={(event) => setName(event.target.value)} required placeholder="Bitcoin" />
       </FormField>
       <FormField label="Символ у провайдера">
         <Input value={providerSymbol} onChange={(event) => setProviderSymbol(event.target.value)} placeholder={type === "crypto" ? "bitcoin" : type === "bond" ? "RU000A..." : "AAPL.US"} />
+      </FormField>
+      <FormField label="Рынок MOEX">
+        <Input value={providerMarket} onChange={(event) => setProviderMarket(event.target.value)} placeholder="shares" />
+      </FormField>
+      <FormField label="Доска MOEX">
+        <Input value={providerBoard} onChange={(event) => setProviderBoard(event.target.value)} placeholder="TQBR" />
       </FormField>
       <FormField label="Валюта котировки">
         <CurrencySelect value={quoteCurrency} onChange={setQuoteCurrency} />

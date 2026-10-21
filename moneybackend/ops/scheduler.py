@@ -15,14 +15,17 @@ from django.conf import settings
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 from django.db.models import Q
+from django.db.models import Max
 from django.utils import timezone
 
 from investments.services import (
+    backfill_price_snapshots,
     get_market_data_health,
     rebuild_portfolio_snapshots,
     refresh_fx_rate_snapshots,
     refresh_price_snapshots,
 )
+from investments.models import Instrument, InstrumentPriceSnapshot
 from lk.admin_backup import create_database_backup, list_backup_files, restore_check_backup
 
 from .models import ScheduledJobRun, ScheduledJobState
@@ -310,7 +313,9 @@ def execute_job(
         run.save(update_fields=['status', 'finished_at', 'duration_ms', 'attempts', 'error', 'result'])
 
     if result_status == ScheduledJobState.STATUS_ERROR:
-        _notify_job_failure(job_key, error_message)
+        _notify_job_alert(job_key, result_status, error_message)
+    elif result_status == ScheduledJobState.STATUS_WARNING and job_key == 'investment.market_health':
+        _notify_job_alert(job_key, result_status, json.dumps(result_payload, ensure_ascii=False))
 
     return run
 
@@ -328,13 +333,13 @@ def _retry_sleep(seconds, should_stop=None):
         time_module.sleep(min(remaining, 1))
 
 
-def _notify_job_failure(job_key: str, error_message: str) -> None:
+def _notify_job_alert(job_key: str, status: str, details: str) -> None:
     webhook_url = getattr(settings, 'SCHEDULED_JOBS_ALERT_WEBHOOK_URL', '')
     if not webhook_url:
         return
 
     payload = json.dumps({
-        'text': f'Money scheduled job failed: {job_key}: {error_message}',
+        'text': f'Money scheduled job {status}: {job_key}: {details}',
     }).encode('utf-8')
     request = urllib.request.Request(
         webhook_url,
@@ -353,7 +358,39 @@ def job_refresh_fx_rates():
 
 
 def job_refresh_prices():
-    return _market_refresh_job_result(refresh_price_snapshots())
+    today = timezone.localdate()
+    latest_dates = {
+        str(row['instrument_id']): row['latest'].date()
+        for row in (
+            InstrumentPriceSnapshot.objects
+            .filter(instrument__is_active=True, captured_at__date__lt=today)
+            .values('instrument_id')
+            .annotate(latest=Max('captured_at'))
+        )
+        if row['latest'] is not None
+    }
+    result = refresh_price_snapshots()
+    successful_ids = {
+        row['instrument_id']
+        for row in result.get('results', [])
+        if row.get('status') in {'created', 'updated'}
+    }
+    max_days = max(1, int(getattr(settings, 'INVESTMENT_MOEX_AUTO_BACKFILL_DAYS', 30)))
+    backfill_results = []
+    for instrument_id in successful_ids:
+        latest_date = latest_dates.get(instrument_id)
+        if latest_date is None or latest_date >= today - timedelta(days=1):
+            continue
+        date_from = max(latest_date + timedelta(days=1), today - timedelta(days=max_days))
+        backfill_results.append(backfill_price_snapshots(
+            date_from=date_from,
+            date_to=today - timedelta(days=1),
+            instruments=Instrument.objects.filter(pk=instrument_id),
+        ))
+    if backfill_results:
+        result['automatic_backfill'] = backfill_results
+        result['failed'] += sum(item.get('failed', 0) for item in backfill_results)
+    return _market_refresh_job_result(result)
 
 
 def _market_refresh_job_result(result):

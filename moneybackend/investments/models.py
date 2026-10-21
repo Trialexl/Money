@@ -34,17 +34,25 @@ class Instrument(models.Model):
     TYPE_CRYPTO = 'crypto'
     TYPE_STOCK = 'stock'
     TYPE_BOND = 'bond'
+    TYPE_FUND = 'fund'
+    TYPE_ETF = 'etf'
     TYPES = [
         (TYPE_CRYPTO, 'Криптовалюта'),
         (TYPE_STOCK, 'Акция'),
         (TYPE_BOND, 'Облигация'),
+        (TYPE_FUND, 'Фонд'),
+        (TYPE_ETF, 'ETF'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     type = models.CharField(max_length=20, choices=TYPES, default=TYPE_CRYPTO)
     ticker = models.CharField(max_length=20)
+    isin = models.CharField(max_length=12, null=True, blank=True, unique=True)
+    isin_verified = models.BooleanField(default=False)
     name = models.CharField(max_length=100)
     provider_symbol = models.CharField(max_length=50, blank=True, default='')
+    provider_market = models.CharField(max_length=20, blank=True, default='')
+    provider_board = models.CharField(max_length=20, blank=True, default='')
     quote_currency = models.CharField(max_length=10, default='USD')
     precision = models.PositiveSmallIntegerField(default=8)
     is_active = models.BooleanField(default=True)
@@ -61,7 +69,15 @@ class Instrument(models.Model):
 
     def save(self, *args, **kwargs):
         self.ticker = (self.ticker or '').strip().upper()
+        normalized_isin = (self.isin or '').strip().upper() or None
+        if self.pk:
+            previous_isin = type(self).objects.filter(pk=self.pk).values_list('isin', flat=True).first()
+            if previous_isin != normalized_isin:
+                self.isin_verified = False
+        self.isin = normalized_isin
         self.provider_symbol = self.normalize_provider_symbol(self.type, self.provider_symbol, self.ticker)
+        self.provider_market = (self.provider_market or '').strip().lower()
+        self.provider_board = (self.provider_board or '').strip().upper()
         self.quote_currency = (self.quote_currency or 'USD').strip().upper()
         super().save(*args, **kwargs)
 
@@ -85,8 +101,9 @@ class InstrumentPriceSnapshot(models.Model):
     price = models.DecimalField(max_digits=24, decimal_places=8)
     price_currency = models.CharField(max_length=10, choices=CURRENCY_CHOICES, default='USD')
     fx_rate_to_usd = models.DecimalField(max_digits=18, decimal_places=8, default=Decimal('1'))
-    price_usd = models.DecimalField(max_digits=18, decimal_places=2)
+    price_usd = models.DecimalField(max_digits=24, decimal_places=8)
     source = models.CharField(max_length=50, default=SOURCE_MANUAL)
+    idempotency_key = models.CharField(max_length=64, null=True, blank=True, unique=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True, null=True, blank=True)
 
@@ -305,6 +322,7 @@ class InvestmentOperation(models.Model):
     amount_usd = models.DecimalField(max_digits=18, decimal_places=2, default=ZERO_AMOUNT)
     fee_usd = models.DecimalField(max_digits=18, decimal_places=2, default=ZERO_AMOUNT)
     comment = models.CharField(max_length=200, blank=True, default='')
+    idempotency_key = models.CharField(max_length=64, null=True, blank=True, unique=True)
     deleted = models.BooleanField(default=False)
     posted = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)

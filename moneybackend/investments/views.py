@@ -328,6 +328,14 @@ class InstrumentPriceSnapshotViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(source=source)
         return queryset
 
+    def create(self, request, *args, **kwargs):
+        key = request.data.get('idempotency_key') if isinstance(request.data, dict) else None
+        if key:
+            existing = self.get_queryset().filter(idempotency_key=key).first()
+            if existing is not None:
+                return Response(self.get_serializer(existing).data)
+        return super().create(request, *args, **kwargs)
+
     def perform_create(self, serializer):
         instance = serializer.save()
         _rebuild_snapshots_after_investment_change(
@@ -414,7 +422,7 @@ class InstrumentPriceSnapshotViewSet(viewsets.ModelViewSet):
             'price': f'{snapshot.price:.8f}',
             'price_currency': snapshot.price_currency,
             'fx_rate_to_usd': f'{snapshot.fx_rate_to_usd:.8f}',
-            'price_usd': f'{snapshot.price_usd:.2f}',
+            'price_usd': f'{snapshot.price_usd:.8f}',
             'source': snapshot.source,
         })
 
@@ -705,6 +713,14 @@ class InvestmentOperationViewSet(viewsets.ModelViewSet):
         if self.request.user.is_staff:
             return queryset
         return queryset.filter(portfolio__user=self.request.user)
+
+    def create(self, request, *args, **kwargs):
+        key = request.data.get('idempotency_key') if isinstance(request.data, dict) else None
+        if key:
+            existing = self.get_queryset().filter(idempotency_key=key).first()
+            if existing is not None:
+                return Response(self.get_serializer(existing).data)
+        return super().create(request, *args, **kwargs)
 
     def perform_create(self, serializer):
         instance = serializer.save()

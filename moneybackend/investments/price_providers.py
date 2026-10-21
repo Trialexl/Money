@@ -1,4 +1,7 @@
 import json
+import logging
+import random
+import time as time_module
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone as datetime_timezone
 from decimal import Decimal, InvalidOperation
@@ -6,9 +9,13 @@ from urllib import parse as urlparse
 from urllib import request as urlrequest
 from urllib.error import HTTPError, URLError
 
+import httpx
 from django.conf import settings
 
 from .models import COMMON_CRYPTO_PROVIDER_SYMBOLS
+
+
+logger = logging.getLogger(__name__)
 
 
 class PriceProviderError(Exception):
@@ -361,13 +368,28 @@ class MoexPriceProvider(BasePriceProvider):
     DEFAULT_BOARDS = {
         'bond': 'TQOB',
         'stock': 'TQBR',
+        'fund': 'TQBR',
+        'etf': 'TQBR',
     }
     DEFAULT_MARKETS = {
         'bond': 'bonds',
         'stock': 'shares',
+        'fund': 'shares',
+        'etf': 'shares',
     }
 
-    def __init__(self, *, base_url=None, board=None, timeout=None, opener=None):
+    def __init__(
+        self,
+        *,
+        base_url=None,
+        board=None,
+        timeout=None,
+        opener=None,
+        proxy=None,
+        max_attempts=None,
+        sleep=None,
+        random_value=None,
+    ):
         self.base_url = (base_url or getattr(
             settings,
             'INVESTMENT_MOEX_PRICE_PROVIDER_BASE_URL',
@@ -375,10 +397,30 @@ class MoexPriceProvider(BasePriceProvider):
         )).rstrip('/')
         self.board = board.strip().upper() if board else None
         self.default_board = getattr(settings, 'INVESTMENT_MOEX_BOARD', 'TQBR').strip().upper()
-        self.timeout = timeout if timeout is not None else getattr(settings, 'INVESTMENT_PRICE_PROVIDER_TIMEOUT', 10)
-        self.opener = opener or urlrequest.urlopen
+        legacy_timeout = timeout if timeout is not None else getattr(settings, 'INVESTMENT_MOEX_TIMEOUT', 10)
+        self.connect_timeout = timeout if timeout is not None else getattr(
+            settings,
+            'INVESTMENT_MOEX_CONNECT_TIMEOUT',
+            legacy_timeout,
+        )
+        self.read_timeout = timeout if timeout is not None else getattr(
+            settings,
+            'INVESTMENT_MOEX_READ_TIMEOUT',
+            legacy_timeout,
+        )
+        self.timeout = max(self.connect_timeout, self.read_timeout)
+        self.proxy = proxy if proxy is not None else getattr(settings, 'INVESTMENT_MOEX_HTTP_PROXY', '')
+        self.max_attempts = max(
+            1,
+            int(max_attempts if max_attempts is not None else getattr(settings, 'INVESTMENT_MOEX_MAX_ATTEMPTS', 4)),
+        )
+        self.backoff_seconds = max(0.0, float(getattr(settings, 'INVESTMENT_MOEX_BACKOFF_SECONDS', 0.5)))
+        self.opener = opener
+        self.sleep = sleep or time_module.sleep
+        self.random_value = random_value or random.random
 
     def get_price(self, instrument):
+        self._ensure_instrument_identity(instrument)
         symbol = self._moex_symbol(instrument)
         if not symbol:
             raise PriceProviderError('У инструмента MOEX не указан provider_symbol или ticker.')
@@ -421,6 +463,7 @@ class MoexPriceProvider(BasePriceProvider):
             raise PriceProviderError(f'MOEX не вернул историческую цену {instrument.ticker} за {normalized_date.isoformat()}.') from exc
 
     def get_historical_prices(self, instrument, date_from, date_to):
+        self._ensure_instrument_identity(instrument)
         symbol = self._moex_symbol(instrument)
         start_date = _normalize_price_date(date_from)
         end_date = _normalize_price_date(date_to)
@@ -468,15 +511,54 @@ class MoexPriceProvider(BasePriceProvider):
         return quotes
 
     def _read_json(self, url, symbol):
-        request = urlrequest.Request(
-            url,
-            headers={'User-Agent': 'MoneyInvestmentMoexPriceProvider/1.0'},
-        )
-        try:
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                return self._read_json_once(url)
+            except (HTTPError, httpx.HTTPStatusError) as exc:
+                status = exc.code if isinstance(exc, HTTPError) else exc.response.status_code
+                if status not in {408, 425, 429} and status < 500:
+                    raise PriceProviderError(
+                        f'MOEX отклонил запрос {symbol} с HTTP {status}.'
+                    ) from exc
+                error = exc
+            except (URLError, TimeoutError, OSError, httpx.TimeoutException, httpx.TransportError) as exc:
+                error = exc
+            except (json.JSONDecodeError, ValueError) as exc:
+                raise PriceProviderError(f'MOEX вернул некорректный JSON для {symbol}.') from exc
+
+            logger.warning(
+                'MOEX request failed: symbol=%s attempt=%s/%s url=%s reason=%s',
+                symbol,
+                attempt,
+                self.max_attempts,
+                url,
+                error,
+            )
+            if attempt == self.max_attempts:
+                raise PriceProviderError(
+                    f'Не удалось получить цену MOEX {symbol} после {self.max_attempts} попыток.'
+                ) from error
+            delay = self.backoff_seconds * (2 ** (attempt - 1))
+            delay += self.random_value() * self.backoff_seconds
+            self.sleep(delay)
+
+    def _read_json_once(self, url):
+        headers = {'User-Agent': 'MoneyInvestmentMoexPriceProvider/1.0'}
+        if self.opener is not None:
+            request = urlrequest.Request(url, headers=headers)
             with self.opener(request, timeout=self.timeout) as response:
                 return json.loads(response.read().decode('utf-8'))
-        except (HTTPError, URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-            raise PriceProviderError(f'Не удалось получить цену MOEX {symbol}.') from exc
+
+        timeout = httpx.Timeout(
+            connect=self.connect_timeout,
+            read=self.read_timeout,
+            write=self.read_timeout,
+            pool=self.connect_timeout,
+        )
+        with httpx.Client(proxy=self.proxy or None, timeout=timeout) as client:
+            response = client.get(url, headers=headers)
+            response.raise_for_status()
+            return response.json()
 
     def _table_rows(self, table):
         if not isinstance(table, dict):
@@ -521,11 +603,83 @@ class MoexPriceProvider(BasePriceProvider):
     def _moex_symbol(self, instrument):
         return (instrument.provider_symbol or instrument.ticker or '').strip().upper()
 
+    def _ensure_instrument_identity(self, instrument):
+        isin = (getattr(instrument, 'isin', None) or '').strip().upper()
+        if not isin:
+            return
+        stored_board = (getattr(instrument, 'provider_board', None) or '').strip().upper()
+        stored_market = (getattr(instrument, 'provider_market', None) or '').strip().lower()
+        if getattr(instrument, 'isin_verified', False) and stored_board and stored_market:
+            return
+
+        identity = self.resolve_security_by_isin(isin)
+        previous_symbol = self._moex_symbol(instrument)
+        resolved_symbol = identity['ticker']
+        if previous_symbol and previous_symbol != resolved_symbol:
+            logger.warning(
+                'MOEX ticker conflict resolved by ISIN: isin=%s supplied=%s resolved=%s',
+                isin,
+                previous_symbol,
+                resolved_symbol,
+            )
+        instrument.ticker = resolved_symbol
+        instrument.provider_symbol = resolved_symbol
+        instrument.provider_market = identity['market']
+        instrument.provider_board = identity['board']
+        instrument.isin_verified = True
+        save = getattr(instrument, 'save', None)
+        if callable(save):
+            save(update_fields=[
+                'ticker',
+                'provider_symbol',
+                'provider_market',
+                'provider_board',
+                'isin_verified',
+                'updated_at',
+            ])
+
+    def resolve_security_by_isin(self, isin):
+        normalized_isin = (isin or '').strip().upper()
+        if len(normalized_isin) != 12:
+            raise PriceProviderError('ISIN должен содержать 12 символов.')
+        query = urlparse.urlencode({
+            'q': normalized_isin,
+            'iss.meta': 'off',
+            'iss.only': 'securities',
+            'securities.columns': 'secid,shortname,isin,is_traded,primary_boardid',
+        })
+        url = f'{self.base_url}/securities.json?{query}'
+        payload = self._read_json(url, normalized_isin)
+        rows = self._table_rows(payload.get('securities') if isinstance(payload, dict) else None)
+        exact = [
+            row for row in rows
+            if str(row.get('isin') or row.get('ISIN') or '').strip().upper() == normalized_isin
+            and str(row.get('is_traded') or row.get('IS_TRADED') or '') == '1'
+        ]
+        if not exact:
+            raise PriceProviderError(f'MOEX не нашёл торгуемый инструмент с ISIN {normalized_isin}.')
+        row = exact[0]
+        ticker = str(row.get('secid') or row.get('SECID') or '').strip().upper()
+        if not ticker:
+            raise PriceProviderError(f'MOEX не вернул SECID для ISIN {normalized_isin}.')
+        market, board = self._primary_market_and_board_for_symbol(ticker)
+        return {
+            'isin': normalized_isin,
+            'ticker': ticker,
+            'name': str(row.get('shortname') or row.get('SHORTNAME') or '').strip(),
+            'market': market,
+            'board': board,
+        }
+
     def _market_and_board_for(self, instrument):
         instrument_type = (getattr(instrument, 'type', '') or '').strip().lower()
         default_market = self.DEFAULT_MARKETS.get(instrument_type, 'shares')
         if self.board:
             return default_market, self.board
+        stored_market = (getattr(instrument, 'provider_market', None) or '').strip().lower()
+        stored_board = (getattr(instrument, 'provider_board', None) or '').strip().upper()
+        if stored_market and stored_board:
+            return stored_market, stored_board
         symbol = self._moex_symbol(instrument)
         if symbol:
             try:
@@ -597,9 +751,9 @@ class CompositePriceProvider(BasePriceProvider):
         instrument_type = getattr(instrument, 'type', 'crypto')
         if self._looks_like_moex_symbol(instrument):
             return self.moex_provider
-        if instrument_type in {'stock', 'bond'}:
+        if instrument_type in {'stock', 'bond', 'fund', 'etf'}:
             quote_currency = (getattr(instrument, 'quote_currency', None) or 'USD').strip().upper()
-            if quote_currency == 'RUB' or instrument_type == 'bond':
+            if quote_currency == 'RUB' or instrument_type in {'bond', 'fund', 'etf'}:
                 return self.moex_provider
             return self.stock_provider
         return self.crypto_provider
