@@ -48,11 +48,12 @@ class PortfolioReportTests(TestCase):
     def text(self):
         return html.unescape(build_portfolio_report_text(self.portfolio))
 
-    def test_report_tables_include_value_profit_actual_target_and_signed_deviation(self):
+    def test_single_table_includes_allocations_profit_and_rebalancing(self):
         self.asset('BTC', cost='100', price='120', target='50')
         self.asset('ETH', cost='100', price='80', target='50')
         text = self.text()
         self.assertIn('<pre>', text)
+        self.assertEqual(text.count('<pre>'), 1)
         self.assertIn('Доля', text)
         self.assertIn('Норма', text)
         self.assertIn('Δ п.п.', text)
@@ -61,8 +62,8 @@ class PortfolioReportTests(TestCase):
         self.assertIn('P/L: 0.00 $', text)
         self.assertRegex(text, r'BTC\s+60\.0%\s+50\.0%\s+\+10\.0')
         self.assertRegex(text, r'ETH\s+40\.0%\s+50\.0%\s+-10\.0')
-        self.assertRegex(text, r'BTC\s+120\s+\+20\s+\+20\.0%')
-        self.assertRegex(text, r'ETH\s+80\s+-20\s+-20\.0%')
+        self.assertRegex(text, r'BTC[^\n]*\s+120\s+\+20\s+\+20\.0%\s+Продать\s+20\.00')
+        self.assertRegex(text, r'ETH[^\n]*\s+80\s+-20\s+-20\.0%\s+Докупить\s+20\.00')
         self.assertIn('факт − норма', text)
 
     def test_missing_target_is_not_a_zero_target(self):
@@ -73,9 +74,9 @@ class PortfolioReportTests(TestCase):
         self.asset('BTC', price='120', target='50')
         self.asset('ETH', price='80', target='50')
         text = self.text()
-        self.assertIn('К целевым долям:', text)
-        self.assertRegex(text, r'BTC\s+Продать\s+20\.00')
-        self.assertRegex(text, r'ETH\s+Докупить\s+20\.00')
+        self.assertIn('Действие', text)
+        self.assertRegex(text, r'BTC[^\n]*\s+Продать\s+20\.00')
+        self.assertRegex(text, r'ETH[^\n]*\s+Докупить\s+20\.00')
         self.assertIn('текущей стоимости портфеля', text)
         self.assertIn('без ввода/вывода средств и комиссий', text)
 
@@ -83,24 +84,23 @@ class PortfolioReportTests(TestCase):
         self.asset('BTC', price='100.01', target='50')
         self.asset('ETH', price='99.99', target='50')
         text = self.text()
-        self.assertRegex(text, r'BTC\s+Продать\s+0\.01')
-        self.assertRegex(text, r'ETH\s+Докупить\s+0\.01')
+        self.assertRegex(text, r'BTC[^\n]*\s+Продать\s+0\.01')
+        self.assertRegex(text, r'ETH[^\n]*\s+Докупить\s+0\.01')
         InstrumentPriceSnapshot.objects.all().update(price_usd=Decimal('100'))
-        self.assertRegex(self.text(), r'BTC\s+Держать\s+0\.00')
+        self.assertRegex(self.text(), r'BTC[^\n]*\s+Держать\s+0\.00')
 
     def test_rebalance_is_unavailable_without_a_target_or_complete_valuation(self):
         self.asset('BTC', price='120')
-        self.assertRegex(self.text(), r'BTC\s+н/д\s+н/д\s*</pre>')
+        self.assertRegex(self.text(), r'BTC[^\n]*\s+н/д\s+н/д\s*</pre>')
         self.asset('ETH', price=None, target='50')
-        self.assertRegex(self.text(), r'ETH\s+н/д\s+н/д\s*</pre>')
+        self.assertRegex(self.text(), r'ETH[^\n]*\s+н/д\s+н/д\s*</pre>')
 
     def test_target_without_holdings_is_visible(self):
         self.asset('BTC', price='100', target='60')
         self.asset('ETH', cost=None, price=None, target='40')
         text = self.text()
         self.assertRegex(text, r'ETH\s+0\.0%\s+40\.0%\s+-40\.0')
-        self.assertRegex(text, r'ETH\s+0\s+0\s+н/д')
-        self.assertRegex(text, r'ETH\s+Докупить\s+40\.00')
+        self.assertRegex(text, r'ETH[^\n]*\s+0\s+0\s+н/д\s+Докупить\s+40\.00')
 
     def test_incomplete_valuation_does_not_claim_valid_allocations_or_fake_profit(self):
         self.asset('BTC', price='120', target='50')
@@ -109,7 +109,7 @@ class PortfolioReportTests(TestCase):
         self.assertIn('неполная', text)
         self.assertRegex(text, r'BTC\s+н/д\s+50\.0%\s+н/д')
         self.assertRegex(text, r'ETH\s+н/д\s+50\.0%\s+н/д')
-        self.assertRegex(text, r'ETH\s+н/д\s+н/д\s+н/д')
+        self.assertRegex(text, r'ETH\s+н/д\s+50\.0%\s+н/д\s+н/д\s+н/д\s+н/д\s+н/д\s+н/д')
 
     def test_stale_prices_do_not_appear_as_current(self):
         from datetime import timedelta

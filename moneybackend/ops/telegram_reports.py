@@ -105,41 +105,34 @@ def build_portfolio_report_text(portfolio):
         lines.append('⚠️ Есть активы без актуальной цены. Доли и отклонения — н/д.')
 
     if positions:
-        allocations, valuations, rebalancing, outside_tolerance = [], [], [], []
+        rows, outside_tolerance = [], []
         for position in positions:
             ticker = ' '.join((position.get('instrument_ticker') or '').split())
             deviation = position.get('allocation_deviation_percent') if allocations_complete else None
             deviation_text = _table_number(deviation, signed=True, percent=True)
-            allocations.append([
-                ticker, _table_number(position.get('allocation_percent') if allocations_complete else None, percent=True),
-                _table_number(position.get('target_allocation_percent'), percent=True),
-                deviation_text.removesuffix('%'),
-            ])
             has_quantity = (position.get('quantity') or ZERO_AMOUNT) != ZERO_AMOUNT
             value = position.get('current_value_usd') if has_quantity else ZERO_AMOUNT
             price_missing = has_quantity and value is None
-            valuations.append([
-                ticker, _table_number(value),
-                _table_number(None if price_missing else position.get('total_pl_usd'), signed=True),
-                _table_number(None if price_missing else position.get('return_percent'), signed=True, percent=True),
-            ])
             can_rebalance = allocations_complete and position.get('target_allocation_percent') is not None
             action = position.get('rebalance_action') if can_rebalance else None
             amount = position.get('rebalance_amount_usd') if can_rebalance else None
-            rebalancing.append([
-                ticker, {'buy': 'Докупить', 'sell': 'Продать', 'hold': 'Держать'}.get(action, 'н/д'),
+            rows.append([
+                ticker, _table_number(position.get('allocation_percent') if allocations_complete else None, percent=True),
+                _table_number(position.get('target_allocation_percent'), percent=True),
+                deviation_text.removesuffix('%'), _table_number(value),
+                _table_number(None if price_missing else position.get('total_pl_usd'), signed=True),
+                _table_number(None if price_missing else position.get('return_percent'), signed=True, percent=True),
+                {'buy': 'Докупить', 'sell': 'Продать', 'hold': 'Держать'}.get(action, 'н/д'),
                 _format_money(amount).removesuffix(' $') if amount is not None else 'н/д',
             ])
             if allocations_complete and position.get('is_within_tolerance') is False:
                 outside_tolerance.append(ticker)
-        lines.extend(['', 'Распределение:', _html_table(['Актив', 'Доля', 'Норма', 'Δ п.п.'], allocations),
-                      'Норма — целевая доля; Δ = факт − норма, п.п.', '+ перевес, − недовес.'])
+        lines.extend(['', _html_table(
+            ['Актив', 'Доля', 'Норма', 'Δ п.п.', 'Сумма $', 'P/L $', 'P/L %', 'Действие', 'На $'], rows),
+            'Δ = факт − норма, п.п.; «На $» — сумма докупки/продажи до нормы.'])
         if outside_tolerance:
             lines.append('Вне допуска: ' + html.escape(', '.join(outside_tolerance)))
-        lines.extend(['', 'Стоимость и результат, USD:',
-                      _html_table(['Актив', 'Сумма $', 'P/L $', 'P/L %'], valuations)])
-        lines.extend(['', 'К целевым долям:', _html_table(['Актив', 'Действие', 'Сумма $'], rebalancing),
-                      'До нормы при текущей стоимости портфеля, без ввода/вывода средств и комиссий.'])
+        lines.append('При текущей стоимости портфеля, без ввода/вывода средств и комиссий.')
     else:
         lines.append('Нет позиций и целевых долей.')
 
