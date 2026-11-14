@@ -11,6 +11,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 from drf_spectacular.utils import OpenApiParameter, OpenApiTypes, extend_schema, extend_schema_view
 
+from .market_range import get_market_range_summary
 from .models import (
     FxRateSnapshot,
     Instrument,
@@ -22,6 +23,8 @@ from .models import (
     SUPPORTED_CURRENCIES,
 )
 from .serializers import (
+    MarketRangeQuerySerializer,
+    MarketRangeSummarySerializer,
     FxRateSnapshotSerializer,
     InstrumentSerializer,
     InstrumentPriceSnapshotSerializer,
@@ -307,6 +310,27 @@ class InstrumentViewSet(viewsets.ModelViewSet):
 class InstrumentPriceSnapshotViewSet(viewsets.ModelViewSet):
     serializer_class = InstrumentPriceSnapshotSerializer
     permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(
+        request=None, parameters=[MarketRangeQuerySerializer],
+        responses={200: MarketRangeSummarySerializer},
+        description='Read-only range of saved snapshots (not intraday candle highs/lows). '
+                    'Inclusive UTC dates or timezone-aware datetimes. Coverage counts UTC calendar dates.',
+    )
+    @action(detail=False, methods=['get'], url_path='range-summary')
+    def range_summary(self, request):
+        query = MarketRangeQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        params = query.validated_data
+        instrument = Instrument.objects.filter(pk=params['instrument_id']).only('id', 'ticker').first()
+        if instrument is None:
+            return Response({'instrument_id': 'Инструмент не найден.'}, status=status.HTTP_404_NOT_FOUND)
+        result = get_market_range_summary(
+            instrument=instrument, start=params['start'], end=params['end'],
+            period_from=params['date_from'].isoformat().replace('+00:00', 'Z'),
+            period_to=params['date_to'].isoformat().replace('+00:00', 'Z'),
+        )
+        return Response(MarketRangeSummarySerializer(result).data)
 
     def get_queryset(self):
         queryset = (

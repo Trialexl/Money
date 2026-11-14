@@ -1,0 +1,23 @@
+{
+  "coverage_complete": false,
+  "detail": null,
+  "drawdown_from_max_percent": "-26.34",
+  "first_available_date": "2026-01-01",
+  "found": true,
+  "instrument_id": "11111111-1111-1111-1111-111111111111",
+  "instrument_ticker": "BTC",
+  "last_available_date": "2026-11-14",
+  "latest_price_at": "2026-11-14T14:00:00Z",
+  "latest_price_usd": "66844.00000000",
+  "max_price_at": "2026-11-14T12:00:00Z",
+  "max_price_usd": "90749.00000000",
+  "min_price_at": "2026-01-01T12:00:00Z",
+  "min_price_usd": "60000.00000000",
+  "missing_dates_count": 48,
+  "period_from": "2025-11-14",
+  "period_to": "2026-11-14",
+  "point_count": 320,
+  "range_position_percent": "22.26",
+  "rise_from_min_percent": "11.41",
+  "unique_dates": 318
+}

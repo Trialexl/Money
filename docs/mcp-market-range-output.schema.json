@@ -1,0 +1,197 @@
+{
+  "properties": {
+    "instrument_id": {
+      "title": "Instrument Id",
+      "type": "string"
+    },
+    "instrument_ticker": {
+      "title": "Instrument Ticker",
+      "type": "string"
+    },
+    "period_from": {
+      "title": "Period From",
+      "type": "string"
+    },
+    "period_to": {
+      "title": "Period To",
+      "type": "string"
+    },
+    "min_price_usd": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Min Price Usd"
+    },
+    "min_price_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Min Price At"
+    },
+    "max_price_usd": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Max Price Usd"
+    },
+    "max_price_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Max Price At"
+    },
+    "latest_price_usd": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Latest Price Usd"
+    },
+    "latest_price_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Latest Price At"
+    },
+    "drawdown_from_max_percent": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Drawdown From Max Percent"
+    },
+    "rise_from_min_percent": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Rise From Min Percent"
+    },
+    "range_position_percent": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Range Position Percent"
+    },
+    "point_count": {
+      "title": "Point Count",
+      "type": "integer"
+    },
+    "unique_dates": {
+      "title": "Unique Dates",
+      "type": "integer"
+    },
+    "first_available_date": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "First Available Date"
+    },
+    "last_available_date": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Last Available Date"
+    },
+    "missing_dates_count": {
+      "title": "Missing Dates Count",
+      "type": "integer"
+    },
+    "coverage_complete": {
+      "title": "Coverage Complete",
+      "type": "boolean"
+    },
+    "found": {
+      "title": "Found",
+      "type": "boolean"
+    },
+    "detail": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Detail"
+    }
+  },
+  "required": [
+    "instrument_id",
+    "instrument_ticker",
+    "period_from",
+    "period_to",
+    "min_price_usd",
+    "min_price_at",
+    "max_price_usd",
+    "max_price_at",
+    "latest_price_usd",
+    "latest_price_at",
+    "drawdown_from_max_percent",
+    "rise_from_min_percent",
+    "range_position_percent",
+    "point_count",
+    "unique_dates",
+    "first_available_date",
+    "last_available_date",
+    "missing_dates_count",
+    "coverage_complete",
+    "found",
+    "detail"
+  ],
+  "title": "MarketRangeSummary",
+  "type": "object"
+}

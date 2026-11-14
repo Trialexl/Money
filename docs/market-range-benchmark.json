@@ -1,0 +1,43 @@
+{
+  "database": "sqlite",
+  "fixture": "synthetic: 320 snapshots / 318 UTC dates",
+  "paths": {
+    "get_market_range_summary": {
+      "median_backend_ms": 2.831,
+      "response_bytes": 641,
+      "sql_queries": 4
+    },
+    "list_market_data": {
+      "median_backend_ms": 16.826,
+      "response_bytes": 121601,
+      "sql_queries": 1
+    }
+  },
+  "period_from": "2025-11-14",
+  "period_to": "2026-11-14",
+  "query_plans": {
+    "get_market_range_summary": [
+      [
+        "(5, 0, 0, 'SEARCH investments_instrument USING INDEX sqlite_autoindex_investments_instrument_1 (id=?)')"
+      ],
+      [
+        "(3, 0, 0, 'USE TEMP B-TREE FOR count(DISTINCT)')",
+        "(6, 0, 0, 'SEARCH investments_instrumentpricesnapshot USING INDEX investments_instrum_b14bbd_idx (instrument_id=? AND captured_at>? AND captured_at<?)')"
+      ],
+      [
+        "(4, 0, 0, 'SEARCH investments_instrumentpricesnapshot USING INDEX investments_instrum_b14bbd_idx (instrument_id=? AND captured_at>? AND captured_at<?)')"
+      ],
+      [
+        "(11, 0, 0, 'SEARCH investments_instrumentpricesnapshot USING INDEX investments_instrum_b14bbd_idx (instrument_id=? AND captured_at=?)')",
+        "(29, 0, 0, 'USE TEMP B-TREE FOR ORDER BY')"
+      ]
+    ],
+    "list_market_data": [
+      [
+        "(6, 0, 0, 'SEARCH investments_instrument USING INDEX sqlite_autoindex_investments_instrument_1 (id=?)')",
+        "(12, 0, 0, 'SEARCH investments_instrumentpricesnapshot USING INDEX investments_instrum_b14bbd_idx (instrument_id=?)')",
+        "(60, 0, 0, 'USE TEMP B-TREE FOR RIGHT PART OF ORDER BY')"
+      ]
+    ]
+  }
+}

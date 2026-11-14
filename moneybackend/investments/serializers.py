@@ -1,8 +1,9 @@
-from datetime import datetime
+from datetime import datetime, time, timezone as dt_timezone
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
+from django.utils.dateparse import parse_date, parse_datetime
 
 from .models import (
     FxRateSnapshot,
@@ -75,6 +76,65 @@ class InstrumentSerializer(serializers.ModelSerializer):
 
     def validate_quote_currency(self, value):
         return _normalize_currency(value)
+
+
+class MarketRangeBoundaryField(serializers.CharField):
+    """A UTC calendar date or an exact, timezone-aware ISO timestamp."""
+
+    def to_internal_value(self, data):
+        value = super().to_internal_value(data)
+        try:
+            if len(value) == 10:
+                parsed = parse_date(value)
+                if parsed is not None:
+                    return parsed
+            parsed = parse_datetime(value)
+            if parsed is not None and parsed.tzinfo is not None:
+                return parsed.astimezone(dt_timezone.utc)
+        except (ValueError, OverflowError):
+            pass
+        raise serializers.ValidationError('Используйте ISO дату YYYY-MM-DD или datetime с часовым поясом.')
+
+
+class MarketRangeQuerySerializer(serializers.Serializer):
+    instrument_id = serializers.UUIDField()
+    date_from = MarketRangeBoundaryField()
+    date_to = MarketRangeBoundaryField()
+
+    def validate(self, attrs):
+        for name, boundary in [('date_from', time.min), ('date_to', time.max)]:
+            value = attrs[name]
+            attrs['start' if name == 'date_from' else 'end'] = (
+                value if isinstance(value, datetime)
+                else datetime.combine(value, boundary, tzinfo=dt_timezone.utc)
+            )
+        if attrs['start'] > attrs['end']:
+            raise serializers.ValidationError({'date_to': 'Дата окончания должна быть не раньше даты начала.'})
+        return attrs
+
+
+class MarketRangeSummarySerializer(serializers.Serializer):
+    instrument_id = serializers.UUIDField()
+    instrument_ticker = serializers.CharField()
+    period_from = serializers.CharField()
+    period_to = serializers.CharField()
+    min_price_usd = serializers.DecimalField(max_digits=24, decimal_places=8, allow_null=True)
+    min_price_at = serializers.DateTimeField(allow_null=True, default_timezone=dt_timezone.utc)
+    max_price_usd = serializers.DecimalField(max_digits=24, decimal_places=8, allow_null=True)
+    max_price_at = serializers.DateTimeField(allow_null=True, default_timezone=dt_timezone.utc)
+    latest_price_usd = serializers.DecimalField(max_digits=24, decimal_places=8, allow_null=True)
+    latest_price_at = serializers.DateTimeField(allow_null=True, default_timezone=dt_timezone.utc)
+    drawdown_from_max_percent = serializers.DecimalField(max_digits=32, decimal_places=2, allow_null=True)
+    rise_from_min_percent = serializers.DecimalField(max_digits=32, decimal_places=2, allow_null=True)
+    range_position_percent = serializers.DecimalField(max_digits=32, decimal_places=2, allow_null=True)
+    point_count = serializers.IntegerField()
+    unique_dates = serializers.IntegerField()
+    first_available_date = serializers.DateField(allow_null=True)
+    last_available_date = serializers.DateField(allow_null=True)
+    missing_dates_count = serializers.IntegerField()
+    coverage_complete = serializers.BooleanField()
+    found = serializers.BooleanField()
+    detail = serializers.CharField(allow_null=True)
 
 
 class InstrumentPriceSnapshotSerializer(serializers.ModelSerializer):

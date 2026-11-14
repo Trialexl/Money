@@ -8,6 +8,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from .api_proxy import proxy_api_request
+from .schemas import MarketRangeSummary
 
 
 READ_ONLY = ToolAnnotations(
@@ -478,6 +479,25 @@ def register_domain_tools(mcp: FastMCP) -> None:
                 source=source,
             ),
         )
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def get_market_range_summary(
+        instrument_id: UUID,
+        date_from: str,
+        date_to: str,
+    ) -> MarketRangeSummary:
+        """Aggregate saved USD price snapshots, not intraday candle highs/lows.
+
+        Inclusive ISO dates (UTC days) or timezone-aware ISO datetimes. Tied
+        extrema use earliest captured_at; latest is inside the period.
+        missing_dates_count counts absent UTC dates, including both endpoints;
+        coverage_complete requires a snapshot on every UTC date. Never fetches
+        external prices, backfills, or modifies data. Requires frontmoney.read.
+        """
+        return await _call('GET', '/api/v1/investment/prices/range-summary/', query={
+            'instrument_id': _uuid(instrument_id, 'instrument_id'),
+            'date_from': date_from, 'date_to': date_to,
+        })
 
     @mcp.tool(annotations=READ_ONLY)
     async def lookup_instrument_price(instrument_id: str, date: str) -> Any:

@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "instrument_id": {
+      "format": "uuid",
+      "title": "Instrument Id",
+      "type": "string"
+    },
+    "date_from": {
+      "title": "Date From",
+      "type": "string"
+    },
+    "date_to": {
+      "title": "Date To",
+      "type": "string"
+    }
+  },
+  "required": [
+    "instrument_id",
+    "date_from",
+    "date_to"
+  ],
+  "title": "get_market_range_summaryArguments",
+  "type": "object"
+}

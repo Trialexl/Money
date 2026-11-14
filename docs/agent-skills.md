@@ -56,6 +56,13 @@ Add server**: выбрать **Streamable HTTP**, указать
 
 ## Серверная конфигурация
 
+Для диапазона сохранённых USD-цен доступен read-only инструмент
+`get_market_range_summary(instrument_id, date_from, date_to)`: min/max/latest,
+процентные показатели и покрытие UTC-дат без выгрузки истории. Требует только
+`frontmoney.read`; не запускает backfill и не обращается к внешним провайдерам.
+Контракт, схемы и пример: [Market range summary](mcp-market-range.md).
+`list_market_data` остаётся доступным с прежним контрактом.
+
 В production достаточно существующего домена:
 
 ```text

@@ -7,6 +7,7 @@
 - [PRD: финансовые инструменты](product/financial-instruments-prd.md)
 - [Backlog: финансовые инструменты](product/financial-instruments-tasks.md)
 - [Backend OpenAPI snapshot](../moneybackend/docs/openapi.json)
+- [Read-only MCP market range summary](mcp-market-range.md)
 - [Frontend OpenAPI snapshot](../frontmoney/docs/openapi.json)
 
 ## Границы модуля
