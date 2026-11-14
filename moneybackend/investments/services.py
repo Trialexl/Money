@@ -336,13 +336,14 @@ def calculate_instrument_quantity(portfolio, instrument, *, exclude_operation=No
     return quantity
 
 
-def calculate_portfolio_totals(portfolio, *, as_of=None, price_max_age_days=None):
+def calculate_portfolio_totals(portfolio, *, as_of=None, price_max_age_days=None, include_targets=False):
     positions = calculate_positions(
         portfolio,
         include_zero=True,
         as_of=as_of,
         price_as_of=as_of,
         price_max_age_days=price_max_age_days,
+        include_targets=include_targets,
     )
     totals = defaultdict(lambda: ZERO_AMOUNT)
     valuation_complete = True
