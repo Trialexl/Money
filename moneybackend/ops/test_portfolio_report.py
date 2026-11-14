@@ -69,12 +69,38 @@ class PortfolioReportTests(TestCase):
         self.asset('BTC', price='120')
         self.assertRegex(self.text(), r'BTC\s+100\.0%\s+н/д\s+н/д')
 
+    def test_rebalance_shows_buy_and_sell_amounts_to_restore_target_weights(self):
+        self.asset('BTC', price='120', target='50')
+        self.asset('ETH', price='80', target='50')
+        text = self.text()
+        self.assertIn('К целевым долям:', text)
+        self.assertRegex(text, r'BTC\s+Продать\s+20\.00')
+        self.assertRegex(text, r'ETH\s+Докупить\s+20\.00')
+        self.assertIn('текущей стоимости портфеля', text)
+        self.assertIn('без ввода/вывода средств и комиссий', text)
+
+    def test_rebalance_at_target_is_hold_and_small_amounts_keep_cents(self):
+        self.asset('BTC', price='100.01', target='50')
+        self.asset('ETH', price='99.99', target='50')
+        text = self.text()
+        self.assertRegex(text, r'BTC\s+Продать\s+0\.01')
+        self.assertRegex(text, r'ETH\s+Докупить\s+0\.01')
+        InstrumentPriceSnapshot.objects.all().update(price_usd=Decimal('100'))
+        self.assertRegex(self.text(), r'BTC\s+Держать\s+0\.00')
+
+    def test_rebalance_is_unavailable_without_a_target_or_complete_valuation(self):
+        self.asset('BTC', price='120')
+        self.assertRegex(self.text(), r'BTC\s+н/д\s+н/д\s*</pre>')
+        self.asset('ETH', price=None, target='50')
+        self.assertRegex(self.text(), r'ETH\s+н/д\s+н/д\s*</pre>')
+
     def test_target_without_holdings_is_visible(self):
         self.asset('BTC', price='100', target='60')
         self.asset('ETH', cost=None, price=None, target='40')
         text = self.text()
         self.assertRegex(text, r'ETH\s+0\.0%\s+40\.0%\s+-40\.0')
         self.assertRegex(text, r'ETH\s+0\s+0\s+н/д')
+        self.assertRegex(text, r'ETH\s+Докупить\s+40\.00')
 
     def test_incomplete_valuation_does_not_claim_valid_allocations_or_fake_profit(self):
         self.asset('BTC', price='120', target='50')
