@@ -30,6 +30,67 @@ COMMON_CRYPTO_PROVIDER_SYMBOLS = {
 }
 
 
+class MarketBenchmark(models.Model):
+    """Non-investable reference series, independent of instruments and FX."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    code = models.CharField(max_length=32, unique=True)
+    name = models.CharField(max_length=160)
+    provider = models.CharField(max_length=32, default='moex')
+    engine = models.CharField(max_length=32, default='stock')
+    market = models.CharField(max_length=32, default='index')
+    board = models.CharField(max_length=32, default='SNDX')
+    native_unit = models.CharField(max_length=16, choices=[('points', 'Index points')], default='points')
+    precision = models.PositiveSmallIntegerField(default=2)
+    is_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class BenchmarkSnapshot(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    benchmark = models.ForeignKey(MarketBenchmark, on_delete=models.CASCADE, related_name='snapshots')
+    trade_date = models.DateField()
+    captured_at = models.DateTimeField(default=timezone.now)
+    value = models.DecimalField(max_digits=32, decimal_places=12)
+    source = models.CharField(max_length=32, default='moex')
+    idempotency_key = models.CharField(max_length=96, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['benchmark', 'trade_date'], name='uniq_benchmark_daily_close'),
+            models.CheckConstraint(condition=Q(value__gt=0), name='benchmark_value_positive'),
+        ]
+        indexes = [models.Index(fields=['benchmark', 'captured_at'], name='benchmark_captured_idx')]
+
+
+class BenchmarkTradingSession(models.Model):
+    """Official history dates, including sessions whose CLOSE is null."""
+
+    benchmark = models.ForeignKey(MarketBenchmark, on_delete=models.CASCADE)
+    trade_date = models.DateField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['benchmark', 'trade_date'], name='uniq_benchmark_session')]
+
+
+class BenchmarkCoverage(models.Model):
+    """Inclusive intervals for which every ISS history page was verified."""
+
+    benchmark = models.ForeignKey(MarketBenchmark, on_delete=models.CASCADE)
+    date_from = models.DateField()
+    date_to = models.DateField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['benchmark', 'date_from', 'date_to'], name='uniq_benchmark_coverage'),
+            models.CheckConstraint(condition=Q(date_to__gte=models.F('date_from')), name='benchmark_coverage_valid'),
+        ]
+
+
 class Instrument(models.Model):
     TYPE_CRYPTO = 'crypto'
     TYPE_STOCK = 'stock'

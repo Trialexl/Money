@@ -8,7 +8,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 
 from .api_proxy import proxy_api_request
-from .schemas import MarketRangeSummary
+from .schemas import BenchmarkRangeSummary, MarketRangeSummary
 
 
 READ_ONLY = ToolAnnotations(
@@ -497,6 +497,38 @@ def register_domain_tools(mcp: FastMCP) -> None:
         return await _call('GET', '/api/v1/investment/prices/range-summary/', query={
             'instrument_id': _uuid(instrument_id, 'instrument_id'),
             'date_from': date_from, 'date_to': date_to,
+        })
+
+    @mcp.tool(annotations=READ_ONLY)
+    async def get_benchmark_range_summary(
+        benchmark_code: str, date_from: str, date_to: str,
+    ) -> BenchmarkRangeSummary:
+        """Read stored daily benchmark closes in native index points (IMOEX).
+
+        Inclusive ISO dates or timezone-aware datetimes normalized to UTC dates.
+        Extrema ties use earliest captured_at. Drawdown is (latest-max)/max*100.
+        Coverage uses stored official MOEX sessions; unknown calendar counts are
+        null and coverage_complete is false. Never fetches, refreshes or writes.
+        Requires frontmoney.read. Benchmarks are not investable positions.
+        """
+        return await _call('GET', '/api/v1/investment/benchmarks/range-summary/', query={
+            'benchmark_code': benchmark_code, 'date_from': date_from, 'date_to': date_to,
+        })
+
+    @mcp.tool(annotations=DESTRUCTIVE)
+    async def refresh_benchmark_data(benchmark_code: str) -> Any:
+        """Refresh completed daily benchmark closes from MOEX. Requires frontmoney.write."""
+        return await _call('POST', '/api/v1/investment/benchmarks/refresh/',
+                           payload={'benchmark_code': benchmark_code})
+
+    @mcp.tool(annotations=DESTRUCTIVE)
+    async def backfill_benchmark_data(benchmark_code: str, date_from: str, date_to: str) -> Any:
+        """Idempotently backfill completed daily MOEX closes and trading dates.
+
+        Inclusive UTC dates; current/future days are excluded. Requires frontmoney.write.
+        """
+        return await _call('POST', '/api/v1/investment/benchmarks/backfill/', payload={
+            'benchmark_code': benchmark_code, 'date_from': date_from, 'date_to': date_to,
         })
 
     @mcp.tool(annotations=READ_ONLY)

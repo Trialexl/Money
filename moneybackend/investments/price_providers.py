@@ -364,6 +364,7 @@ class StooqPriceProvider(BasePriceProvider):
 
 class MoexPriceProvider(BasePriceProvider):
     source = 'moex'
+    json_loads_kwargs = {}
     supports_historical_range = True
     DEFAULT_BOARDS = {
         'bond': 'TQOB',
@@ -527,12 +528,11 @@ class MoexPriceProvider(BasePriceProvider):
                 raise PriceProviderError(f'MOEX вернул некорректный JSON для {symbol}.') from exc
 
             logger.warning(
-                'MOEX request failed: symbol=%s attempt=%s/%s url=%s reason=%s',
+                'MOEX request failed: symbol=%s attempt=%s/%s error_type=%s',
                 symbol,
                 attempt,
                 self.max_attempts,
-                url,
-                error,
+                type(error).__name__,
             )
             if attempt == self.max_attempts:
                 raise PriceProviderError(
@@ -547,7 +547,7 @@ class MoexPriceProvider(BasePriceProvider):
         if self.opener is not None:
             request = urlrequest.Request(url, headers=headers)
             with self.opener(request, timeout=self.timeout) as response:
-                return json.loads(response.read().decode('utf-8'))
+                return json.loads(response.read().decode('utf-8'), **self.json_loads_kwargs)
 
         timeout = httpx.Timeout(
             connect=self.connect_timeout,
@@ -558,7 +558,7 @@ class MoexPriceProvider(BasePriceProvider):
         with httpx.Client(proxy=self.proxy or None, timeout=timeout) as client:
             response = client.get(url, headers=headers)
             response.raise_for_status()
-            return response.json()
+            return response.json(**self.json_loads_kwargs)
 
     def _table_rows(self, table):
         if not isinstance(table, dict):

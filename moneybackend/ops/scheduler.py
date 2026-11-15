@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 import signal
 import threading
@@ -393,6 +394,25 @@ def job_refresh_prices():
     return _market_refresh_job_result(result)
 
 
+def job_refresh_benchmarks():
+    from investments.benchmarks import refresh_benchmark_data
+    from investments.models import MarketBenchmark
+    from investments.price_providers import PriceProviderError
+
+    result = {'created': 0, 'updated': 0, 'failed': 0, 'results': []}
+    for code in MarketBenchmark.objects.filter(is_active=True).values_list('code', flat=True):
+        try:
+            row = refresh_benchmark_data(benchmark_code=code)
+            result['created'] += row['created']
+            result['updated'] += row['updated']
+            result['results'].append(row)
+        except (PriceProviderError, ValueError):
+            logging.getLogger(__name__).warning('Benchmark refresh failed: benchmark_code=%s', code)
+            result['failed'] += 1
+            result['results'].append({'benchmark_code': code, 'status': 'error'})
+    return _market_refresh_job_result(result)
+
+
 def _market_refresh_job_result(result):
     failed = int(result.get('failed') or 0)
     changed = int(result.get('created') or 0) + int(result.get('updated') or 0)
@@ -517,6 +537,16 @@ def get_job_definitions():
             description='Обновить цены активных финансовых инструментов через configured price provider.',
             task=job_refresh_prices,
             run_at_time=time(5, 45),
+            timeout_seconds=600,
+            max_retries=2,
+            retry_delay_seconds=30,
+        ),
+        ScheduledJobDefinition(
+            key='investment.benchmark_refresh',
+            title='Обновление benchmark IMOEX',
+            description='Загрузить завершённые дневные закрытия и торговые даты MOEX в пунктах индекса.',
+            task=job_refresh_benchmarks,
+            run_at_time=time(6, 0),
             timeout_seconds=600,
             max_retries=2,
             retry_delay_seconds=30,

@@ -1,0 +1,224 @@
+{
+  "properties": {
+    "benchmark_code": {
+      "title": "Benchmark Code",
+      "type": "string"
+    },
+    "benchmark_name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Benchmark Name"
+    },
+    "native_unit": {
+      "const": "points",
+      "title": "Native Unit",
+      "type": "string"
+    },
+    "period_from": {
+      "title": "Period From",
+      "type": "string"
+    },
+    "period_to": {
+      "title": "Period To",
+      "type": "string"
+    },
+    "min_value": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Min Value"
+    },
+    "min_value_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Min Value At"
+    },
+    "max_value": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Max Value"
+    },
+    "max_value_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Max Value At"
+    },
+    "latest_value": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Latest Value"
+    },
+    "latest_value_at": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Latest Value At"
+    },
+    "drawdown_from_max_percent": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Drawdown From Max Percent"
+    },
+    "rise_from_min_percent": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Rise From Min Percent"
+    },
+    "range_position_percent": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Range Position Percent"
+    },
+    "point_count": {
+      "title": "Point Count",
+      "type": "integer"
+    },
+    "expected_trading_days_count": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Expected Trading Days Count"
+    },
+    "missing_trading_days_count": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Missing Trading Days Count"
+    },
+    "first_available_date": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "First Available Date"
+    },
+    "last_available_date": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Last Available Date"
+    },
+    "coverage_complete": {
+      "title": "Coverage Complete",
+      "type": "boolean"
+    },
+    "found": {
+      "title": "Found",
+      "type": "boolean"
+    },
+    "detail": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Detail"
+    }
+  },
+  "required": [
+    "benchmark_code",
+    "benchmark_name",
+    "native_unit",
+    "period_from",
+    "period_to",
+    "min_value",
+    "min_value_at",
+    "max_value",
+    "max_value_at",
+    "latest_value",
+    "latest_value_at",
+    "drawdown_from_max_percent",
+    "rise_from_min_percent",
+    "range_position_percent",
+    "point_count",
+    "expected_trading_days_count",
+    "missing_trading_days_count",
+    "first_available_date",
+    "last_available_date",
+    "coverage_complete",
+    "found",
+    "detail"
+  ],
+  "title": "BenchmarkRangeSummary",
+  "type": "object"
+}

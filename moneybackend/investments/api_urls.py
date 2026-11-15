@@ -2,9 +2,11 @@ from django.urls import include, path
 from rest_framework import routers
 
 from . import views
+from .benchmark_views import MarketBenchmarkViewSet
 
 
 router = routers.DefaultRouter()
+router.register(r'benchmarks', MarketBenchmarkViewSet, basename='investment-benchmarks')
 router.register(r'instruments', views.InstrumentViewSet, basename='investment-instruments')
 router.register(r'prices', views.InstrumentPriceSnapshotViewSet, basename='investment-prices')
 router.register(r'fx-rates', views.FxRateSnapshotViewSet, basename='investment-fx-rates')

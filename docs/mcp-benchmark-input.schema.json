@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "benchmark_code": {
+      "title": "Benchmark Code",
+      "type": "string"
+    },
+    "date_from": {
+      "title": "Date From",
+      "type": "string"
+    },
+    "date_to": {
+      "title": "Date To",
+      "type": "string"
+    }
+  },
+  "required": [
+    "benchmark_code",
+    "date_from",
+    "date_to"
+  ],
+  "title": "get_benchmark_range_summaryArguments",
+  "type": "object"
+}
