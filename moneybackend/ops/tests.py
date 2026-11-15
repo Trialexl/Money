@@ -327,9 +327,10 @@ class ScheduledJobsTests(TestCase):
         request, timeout = requests[0]
         payload = json.loads(request.data.decode('utf-8'))
         self.assertEqual(timeout, 20)
-        self.assertIn('/bottelegram-token/sendMessage', request.full_url)
+        self.assertIn('/bottelegram-token/sendRichMessage', request.full_url)
         self.assertEqual(payload['chat_id'], 2002)
-        self.assertIn('💼 Крипта', payload['text'])
-        self.assertIn('Стоимость: 120.00 $', payload['text'])
-        self.assertIn('P/L: +20.00 $', payload['text'])
-        self.assertIn('BTC', payload['text'])
+        rich_html = payload['rich_message']['html']
+        self.assertIn('💼 Крипта', rich_html)
+        self.assertIn('Стоимость: 120.00 $', rich_html)
+        self.assertIn('P/L: +20.00 $', rich_html)
+        self.assertIn('BTC', rich_html)

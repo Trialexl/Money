@@ -1,9 +1,9 @@
 import html
 import json
-import re
 import urllib.error
 import urllib.request
 from decimal import Decimal, ROUND_HALF_UP
+from xml.etree import ElementTree
 
 from django.conf import settings
 from django.utils import timezone
@@ -14,6 +14,9 @@ from money.models import TelegramUserBinding
 
 
 ZERO_AMOUNT = Decimal('0')
+# Conservative source-length and block budgets for Rich Messages (32768 / 500).
+RICH_MESSAGE_LENGTH = 30000
+RICH_MESSAGE_BLOCKS = 450
 
 
 def _format_money(value):
@@ -57,14 +60,18 @@ def _table_number(value, *, signed=False, percent=False):
 
 
 def _html_table(headers, rows):
-    widths = [max(len(str(row[index])) for row in [headers, *rows]) for index in range(len(headers))]
-    lines = []
-    for row in [headers, *rows]:
-        lines.append(' '.join(
-            str(value).ljust(widths[index]) if index == 0 else str(value).rjust(widths[index])
-            for index, value in enumerate(row)
-        ).rstrip())
-    return '<pre>' + html.escape('\n'.join(lines)) + '</pre>'
+    def table_row(values, tag):
+        return '<tr>' + ''.join(
+            f'<{tag} align="{"left" if index == 0 else "right"}">{html.escape(str(value))}</{tag}>'
+            for index, value in enumerate(values)
+        ) + '</tr>'
+
+    return '\n'.join([
+        '<table bordered="bordered" striped="striped" compact="compact">',
+        table_row(headers, 'th'),
+        *(table_row(row, 'td') for row in rows),
+        '</table>',
+    ])
 
 
 def build_portfolio_report_text(portfolio):
@@ -91,18 +98,18 @@ def build_portfolio_report_text(portfolio):
     valuation_label = 'Стоимость' if complete else 'Стоимость (неполная)'
     profit_label = 'P/L' if complete else 'P/L (неполный)'
     lines = [
-        f'💼 {html.escape(portfolio.name)}',
-        f'{valuation_label}: {_format_money(totals.get("current_value_usd"))}',
-        f'{profit_label}: {_format_signed_money(totals.get("total_pl_usd"))} ({_format_percent(totals.get("return_percent"))})',
-        f'Себестоимость: {_format_money(totals.get("cost_basis_usd"))}',
-        f'Реализованный P/L: {_format_signed_money(totals.get("realized_pl_usd"))}',
+        f'<h3>💼 {html.escape(portfolio.name)}</h3>',
+        f'<p><b>{valuation_label}: {_format_money(totals.get("current_value_usd"))}</b><br/>'
+        f'<b>{profit_label}: {_format_signed_money(totals.get("total_pl_usd"))} ({_format_percent(totals.get("return_percent"))})</b></p>',
+        f'<p>Себестоимость: {_format_money(totals.get("cost_basis_usd"))}<br/>'
+        f'Реализованный P/L: {_format_signed_money(totals.get("realized_pl_usd"))}</p>',
     ]
 
     latest_price_at = totals.get('latest_price_at')
     if latest_price_at is not None:
-        lines.append(f'Цены: {timezone.localtime(latest_price_at).strftime("%d.%m.%Y %H:%M")}')
+        lines.append(f'<footer>Цены: {timezone.localtime(latest_price_at).strftime("%d.%m.%Y %H:%M")}</footer>')
     if not complete:
-        lines.append('⚠️ Есть активы без актуальной цены. Ребаланс — н/д.')
+        lines.append('<p>⚠️ Есть активы без актуальной цены. Ребаланс — н/д.</p>')
 
     if positions:
         rows, outside_tolerance = [], []
@@ -127,55 +134,89 @@ def build_portfolio_report_text(portfolio):
             ])
             if allocations_complete and position.get('is_within_tolerance') is False:
                 outside_tolerance.append(ticker)
-        lines.extend(['', _html_table(
-            ['Актив', 'Стоимость', 'PL $ (%)', 'Ребаланс'], rows),
-            'Все суммы в USD. Ребаланс: + докупить, − продать, 0 без изменений.'])
+        lines.extend(['<hr/>', _html_table(
+            ['Актив', 'Стоимость', 'P/L $ (%)', 'Ребаланс'], rows)])
         if outside_tolerance:
-            lines.append('Вне допуска: ' + html.escape(', '.join(outside_tolerance)))
-        lines.append('При текущей стоимости портфеля, без ввода/вывода средств и комиссий.')
+            lines.append('<p>Вне допуска: ' + html.escape(', '.join(outside_tolerance)) + '</p>')
+        lines.append(
+            '<details><summary>Как читать ребаланс</summary>'
+            '<p>Все суммы в USD. Ребаланс: + докупить, − продать, 0 без изменений. '
+            'н/д — нет целевой доли или полной положительной оценки портфеля.</p>'
+            '<p>При текущей стоимости портфеля, без ввода/вывода средств и комиссий.</p>'
+            '</details>'
+        )
     else:
-        lines.append('Нет позиций и целевых долей.')
+        lines.append('<p>Нет позиций и целевых долей.</p>')
 
     return '\n'.join(lines)
 
 
-def _report_messages(text, *, limit=4000):
-    """Keep generated HTML/pre blocks valid and repeat table headers on each page."""
-    pieces = []
-    for block in re.split(r'(<pre>.*?</pre>)', text, flags=re.S):
-        if not block.strip():
-            continue
-        if not block.startswith('<pre>'):
-            # Narrative can include many tickers (e.g. the out-of-tolerance list).
-            for line in block.strip().splitlines():
-                if len(line) > limit:
-                    # Escaped text is split only on whitespace, never inside an HTML entity.
-                    words, current = line.split(), ''
-                    for word in words:
-                        if current and len(current) + len(word) + 1 > limit:
-                            pieces.append(current)
-                            current = ''
-                        current = (current + ' ' + word).strip()
-                    pieces.append(current)
-                else:
-                    pieces.append(line)
-            continue
-        header, *rows = block[5:-6].splitlines()
-        page = [header]
+def _block_count(element):
+    # Inline styles, line breaks and cells do not count as rich message blocks.
+    return sum(node.tag in {'h3', 'p', 'footer', 'hr', 'table', 'tr', 'details'}
+               for node in element.iter())
+
+
+def _split_report_block(block, *, limit, max_blocks):
+    def serialize(node):
+        return ElementTree.tostring(node, encoding='unicode')
+
+    if block.tag == 'table':
+        header, *rows = block
+        page = ElementTree.Element('table', block.attrib)
+        page.append(header)
         for row in rows:
-            if len('<pre>' + '\n'.join([*page, row]) + '</pre>') > limit:
-                pieces.append('<pre>' + '\n'.join(page) + '</pre>')
-                page = [header]
             page.append(row)
-        pieces.append('<pre>' + '\n'.join(page) + '</pre>')
-    message = ''
-    for piece in pieces:
-        candidate = message + '\n' + piece if message else piece
-        if len(candidate) > limit:
-            yield message
-            message = piece
-        else:
-            message = candidate
+            if len(serialize(page)) > limit or _block_count(page) > max_blocks:
+                page.remove(row)
+                if len(page) == 1:
+                    raise ValueError('A portfolio table row exceeds the rich message limits.')
+                yield page
+                page = ElementTree.Element('table', block.attrib)
+                page.extend([header, row])
+                if len(serialize(page)) > limit or _block_count(page) > max_blocks:
+                    raise ValueError('A portfolio table row exceeds the rich message limits.')
+        yield page
+    elif len(serialize(block)) <= limit and _block_count(block) <= max_blocks:
+        yield block
+    elif block.tag == 'p' and not len(block):
+        # The out-of-tolerance list can be longer than a message. Split raw words
+        # before escaping, keeping ticker names and HTML entities intact.
+        words = (block.text or '').split()
+        current = ''
+        for word in words:
+            if len(html.escape(word)) + len('<p></p>') > limit:
+                raise ValueError('A portfolio report word exceeds the rich message limits.')
+            candidate = (current + ' ' + word).strip()
+            if len(html.escape(candidate)) + len('<p></p>') > limit:
+                piece = ElementTree.Element('p')
+                piece.text = current
+                yield piece
+                current = word
+            else:
+                current = candidate
+        if current:
+            piece = ElementTree.Element('p')
+            piece.text = current
+            yield piece
+    else:
+        raise ValueError('A portfolio report block exceeds the rich message limits.')
+
+
+def _report_messages(text, *, limit=RICH_MESSAGE_LENGTH, max_blocks=RICH_MESSAGE_BLOCKS):
+    """Paginate native tables with repeated headers and intact rich HTML blocks."""
+    message, block_count = '', 0
+    for block in ElementTree.fromstring('<root>' + text + '</root>'):
+        block.tail = None
+        for piece in _split_report_block(block, limit=limit, max_blocks=max_blocks):
+            rendered = ElementTree.tostring(piece, encoding='unicode')
+            count = _block_count(piece)
+            candidate = message + '\n' + rendered if message else rendered
+            if message and (len(candidate) > limit or block_count + count > max_blocks):
+                yield message
+                message, block_count = rendered, count
+            else:
+                message, block_count = candidate, block_count + count
     if message:
         yield message
 
@@ -189,8 +230,11 @@ def _telegram_api_url(method):
 def _send_telegram_message(chat_id, text, *, urlopen=None):
     urlopen = urlopen or urllib.request.urlopen
     request = urllib.request.Request(
-        _telegram_api_url('sendMessage'),
-        data=json.dumps({'chat_id': chat_id, 'text': text, 'parse_mode': 'HTML'}).encode('utf-8'),
+        _telegram_api_url('sendRichMessage'),
+        data=json.dumps({
+            'chat_id': chat_id,
+            'rich_message': {'html': text, 'skip_entity_detection': True},
+        }).encode('utf-8'),
         headers={'Content-Type': 'application/json'},
         method='POST',
     )
@@ -199,12 +243,12 @@ def _send_telegram_message(chat_id, text, *, urlopen=None):
             raw = json.loads(response.read().decode('utf-8'))
     except urllib.error.HTTPError as exc:
         error_body = exc.read().decode('utf-8', errors='ignore')
-        raise RuntimeError(f'Telegram sendMessage failed: {error_body or exc.reason}') from exc
+        raise RuntimeError(f'Telegram sendRichMessage failed: {error_body or exc.reason}') from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f'Telegram sendMessage failed: {exc.reason}') from exc
+        raise RuntimeError(f'Telegram sendRichMessage failed: {exc.reason}') from exc
 
     if not raw.get('ok', False):
-        raise RuntimeError('Telegram sendMessage response is not ok.')
+        raise RuntimeError('Telegram sendRichMessage response is not ok.')
     return raw
 
 
