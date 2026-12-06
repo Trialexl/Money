@@ -3247,6 +3247,258 @@ class AiAssistantApiTests(TestCase):
         self.assertEqual(transfer.wallet_in, self.wallet_crypto)
         self.assertEqual(transfer.amount, Decimal('2000.00'))
 
+    def test_explicit_expense_overrides_transfer_word_for_person_payment(self):
+        response = self.client.post(
+            '/api/v1/ai/execute/',
+            {
+                'text': 'перевел человеку 1500 со сбербанка, это расход еда',
+            },
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data['status'], 'created')
+        self.assertEqual(response.data['intent'], 'create_expenditure')
+        expense = Expenditure.objects.get(id=response.data['created_object']['id'])
+        self.assertEqual(expense.wallet, self.wallet_sber)
+        self.assertEqual(expense.cash_flow_item, self.expense_item)
+        self.assertEqual(expense.amount, Decimal('1500.00'))
+        self.assertFalse(Transfer.objects.filter(amount=Decimal('1500.00')).exists())
+
+    def test_batch_does_not_inherit_parent_amount_or_category_into_rows(self):
+        service = ai_service.AiOperationService()
+        parsed = {
+            'intent': 'create_expenditure',
+            'confidence': 0.97,
+            'amount': '999.00',
+            'cash_flow_item_hint': 'Продукты',
+            'operations': [
+                {
+                    'source_index': 1,
+                    'intent': 'create_expenditure',
+                    'amount': '125.00',
+                    'merchant': 'Первая строка',
+                    'operation_sign': 'outgoing',
+                },
+                {
+                    'source_index': 2,
+                    'intent': 'create_expenditure',
+                    'merchant': 'Вторая строка',
+                    'operation_sign': 'outgoing',
+                },
+            ],
+        }
+
+        normalized = service._normalize_parsed_batch(
+            parsed,
+            source_text='Операции со скриншота',
+            image_based=True,
+        )
+
+        self.assertEqual(normalized['items'][0]['amount'], Decimal('125.00'))
+        self.assertIsNone(normalized['items'][1]['amount'])
+        self.assertIsNone(normalized['items'][0]['cash_flow_item'])
+        self.assertIsNone(normalized['items'][1]['cash_flow_item'])
+
+    def test_single_transfer_row_in_image_obeys_explicit_expense_caption(self):
+        service = ai_service.AiOperationService()
+        normalized = service._normalize_parsed_batch(
+            {
+                'intent': 'create_transfer',
+                'confidence': 0.98,
+                'visible_operation_count': 1,
+                'operations': [
+                    {
+                        'source_index': 1,
+                        'intent': 'create_transfer',
+                        'operation_sign': 'transfer',
+                        'amount': '1500.00',
+                        'wallet_from_hint': 'Сбербанк',
+                        'wallet_to_hint': 'Получатель',
+                        'description': 'Перевод человеку',
+                    },
+                ],
+            },
+            source_text='Это расход, статья Продукты',
+            image_based=True,
+        )
+
+        item = normalized['items'][0]
+        self.assertEqual(item['intent'], 'create_expenditure')
+        self.assertEqual(item['operation_sign'], 'outgoing')
+        self.assertEqual(item['wallet'], self.wallet_sber)
+        self.assertEqual(item['cash_flow_item'], self.expense_item)
+        self.assertIsNone(item['wallet_from'])
+        self.assertIsNone(item['wallet_to'])
+
+    def test_batch_revision_preserves_rows_missing_from_model_update(self):
+        service = ai_service.AiOperationService()
+        normalized = service._normalize_parsed_batch(
+            {
+                'intent': 'create_multiple_operations',
+                'confidence': 0.95,
+                'operations': [
+                    {'source_index': 1, 'intent': 'create_expenditure', 'amount': '100.00'},
+                    {'source_index': 2, 'intent': 'create_expenditure', 'amount': '200.00'},
+                    {'source_index': 3, 'intent': 'create_expenditure', 'amount': '300.00'},
+                ],
+            },
+            source_text='Три расхода',
+            image_based=True,
+        )
+
+        revised = service.apply_batch_provider_revision(
+            normalized_payload=service.serialize_normalized_batch(normalized),
+            revision={
+                'updates': [
+                    {
+                        'source_index': 2,
+                        'amount': '250.00',
+                        'cash_flow_item_id': str(self.expense_item.id),
+                    },
+                ],
+                'exclude': [],
+            },
+        )
+
+        self.assertEqual([item['source_index'] for item in revised['items']], [1, 2, 3])
+        self.assertEqual([item['amount'] for item in revised['items']], [
+            Decimal('100.00'), Decimal('250.00'), Decimal('300.00'),
+        ])
+        self.assertIsNone(revised['items'][0]['cash_flow_item'])
+        self.assertEqual(revised['items'][1]['cash_flow_item'], self.expense_item)
+        self.assertIsNone(revised['items'][2]['cash_flow_item'])
+
+    def test_batch_revision_excludes_only_explicit_source_indexes(self):
+        service = ai_service.AiOperationService()
+        normalized = service._normalize_parsed_batch(
+            {
+                'intent': 'create_multiple_operations',
+                'confidence': 0.95,
+                'visible_operation_count': 3,
+                'operations': [
+                    {'source_index': 1, 'intent': 'create_expenditure', 'amount': '100.00'},
+                    {'source_index': 2, 'intent': 'create_expenditure', 'amount': '200.00'},
+                    {'source_index': 3, 'intent': 'create_expenditure', 'amount': '300.00'},
+                ],
+            },
+            source_text='Три расхода',
+            image_based=True,
+        )
+
+        revised = service.apply_batch_provider_revision(
+            normalized_payload=service.serialize_normalized_batch(normalized),
+            revision={
+                'updates': [{'source_index': 2, 'amount': '250.00'}],
+                'exclude': [3],
+            },
+        )
+
+        self.assertEqual([item['source_index'] for item in revised['items']], [1, 2])
+        self.assertEqual(revised['items'][1]['amount'], Decimal('250.00'))
+        self.assertEqual(service._batch_structure_errors(revised), [])
+
+    def test_batch_with_duplicate_source_indexes_is_not_created(self):
+        service = ai_service.AiOperationService()
+        before_count = Expenditure.objects.count()
+        normalized = service._normalize_parsed_batch(
+            {
+                'intent': 'create_multiple_operations',
+                'confidence': 0.95,
+                'operations': [
+                    {
+                        'source_index': 1,
+                        'intent': 'create_expenditure',
+                        'amount': '100.00',
+                        'cash_flow_item_id': str(self.expense_item.id),
+                    },
+                    {
+                        'source_index': 1,
+                        'intent': 'create_expenditure',
+                        'amount': '200.00',
+                        'cash_flow_item_id': str(self.expense_item.id),
+                    },
+                ],
+            },
+            explicit_wallet_id=self.wallet_sber.id,
+            source_text='Два расхода',
+            image_based=True,
+        )
+
+        result = service._create_multiple_financial_documents(
+            normalized,
+            provider_name='test',
+            dry_run=False,
+        )
+
+        self.assertEqual(result['status'], 'needs_confirmation')
+        self.assertIn('batch_structure', result['missing_fields'])
+        self.assertEqual(Expenditure.objects.count(), before_count)
+
+    def test_batch_with_visible_count_mismatch_is_not_created(self):
+        service = ai_service.AiOperationService()
+        before_count = Expenditure.objects.count()
+        normalized = service._normalize_parsed_batch(
+            {
+                'intent': 'create_multiple_operations',
+                'confidence': 0.95,
+                'visible_operation_count': 3,
+                'operations': [
+                    {
+                        'source_index': 1,
+                        'intent': 'create_expenditure',
+                        'amount': '100.00',
+                        'cash_flow_item_id': str(self.expense_item.id),
+                    },
+                    {
+                        'source_index': 2,
+                        'intent': 'create_expenditure',
+                        'amount': '200.00',
+                        'cash_flow_item_id': str(self.expense_item.id),
+                    },
+                ],
+            },
+            explicit_wallet_id=self.wallet_sber.id,
+            source_text='Расходы со скриншота',
+            image_based=True,
+        )
+
+        result = service._create_multiple_financial_documents(
+            normalized,
+            provider_name='test',
+            dry_run=False,
+        )
+
+        self.assertEqual(result['status'], 'needs_confirmation')
+        self.assertIn('operation_count_mismatch', result['batch_errors'])
+        self.assertEqual(Expenditure.objects.count(), before_count)
+
+    def test_direct_batch_exclusion_updates_expected_row_count(self):
+        service = ai_service.AiOperationService()
+        normalized = service._normalize_parsed_batch(
+            {
+                'intent': 'create_multiple_operations',
+                'confidence': 0.95,
+                'visible_operation_count': 3,
+                'operations': [
+                    {'source_index': 1, 'intent': 'create_expenditure', 'amount': '100.00'},
+                    {'source_index': 2, 'intent': 'create_expenditure', 'amount': '200.00'},
+                    {'source_index': 3, 'intent': 'create_expenditure', 'amount': '300.00'},
+                ],
+            },
+            source_text='Три расхода',
+            image_based=True,
+        )
+
+        revised, excluded = service.apply_batch_answer_directives(
+            normalized=normalized,
+            answer_text='3 пропусти',
+        )
+
+        self.assertEqual(excluded, [3])
+        self.assertEqual([item['source_index'] for item in revised['items']], [1, 2])
+        self.assertEqual(service._batch_structure_errors(revised), [])
+
     def test_trf057_transfer_from_sber2_to_sber(self):
         wallet_sber2 = Wallet.objects.create(name='СБЕР 2')
         WalletAlias.objects.create(wallet=wallet_sber2, alias='сбер2')
@@ -3590,6 +3842,71 @@ class AiAssistantApiTests(TestCase):
         self.assertNotIn('кошелек списания', result['reply_text'])
         self.assertNotIn('кошелек зачисления', result['reply_text'])
         self.assertFalse(Expenditure.objects.filter(wallet=wallet).exists())
+
+    def test_ai_service_preserves_mixed_batch_with_distinct_amounts_and_categories(self):
+        transport = CashFlowItem.objects.create(name='Транспорт')
+        provider_result = {
+            'intent': 'create_multiple_operations',
+            'confidence': 0.98,
+            'visible_operation_count': 3,
+            'operations': [
+                {
+                    'source_index': 1,
+                    'intent': 'create_expenditure',
+                    'operation_sign': 'outgoing',
+                    'amount': '465.75',
+                    'wallet_hint': 'Сбербанк',
+                    'cash_flow_item_hint': 'Продукты',
+                    'merchant': 'Магнит',
+                },
+                {
+                    'source_index': 2,
+                    'intent': 'create_transfer',
+                    'operation_sign': 'transfer',
+                    'amount': '1500.00',
+                    'wallet_from_hint': 'Сбербанк',
+                    'wallet_to_hint': 'Альфа',
+                    'description': 'Перевод между своими счетами',
+                },
+                {
+                    'source_index': 3,
+                    'intent': 'create_expenditure',
+                    'operation_sign': 'outgoing',
+                    'amount': '87.50',
+                    'wallet_hint': 'Сбербанк',
+                    'cash_flow_item_hint': 'Транспорт',
+                    'merchant': 'Метро',
+                },
+            ],
+        }
+        provider = type('MockProvider', (), {'parse': Mock(return_value=provider_result)})()
+
+        with patch('money.ai_service._get_intent_provider', return_value=(provider, 'openrouter')):
+            result = ai_service.AiOperationService().process(
+                text='Смешанный список операций',
+                image_bytes=b'mixed-bank-history',
+                image_mime_type='image/jpeg',
+                dry_run=True,
+                source='telegram',
+                user=self.telegram_bound_user,
+            )
+
+        self.assertEqual(result['status'], 'needs_confirmation')
+        self.assertEqual(result['missing_fields'], ['final_confirmation'])
+        items = result['parsed']['items']
+        self.assertEqual([item['source_index'] for item in items], [1, 2, 3])
+        self.assertEqual([item['intent'] for item in items], [
+            'create_expenditure', 'create_transfer', 'create_expenditure',
+        ])
+        self.assertEqual([item['amount'] for item in items], [
+            Decimal('465.75'), Decimal('1500.00'), Decimal('87.50'),
+        ])
+        self.assertEqual(items[0]['cash_flow_item'], self.expense_item)
+        self.assertEqual(items[2]['cash_flow_item'], transport)
+        self.assertEqual(items[1]['wallet_from'], self.wallet_sber)
+        self.assertEqual(items[1]['wallet_to'], self.wallet_alpha)
+        self.assertFalse(Expenditure.objects.filter(amount__in=[Decimal('465.75'), Decimal('87.50')]).exists())
+        self.assertFalse(Transfer.objects.filter(amount=Decimal('1500.00')).exists())
 
     def test_ai_execute_creates_multiple_expenditures_from_bank_history_screenshot(self):
         first_provider_result = {
@@ -5199,34 +5516,19 @@ class AiAssistantApiTests(TestCase):
             ],
         }
         revised_provider_result = {
-            'intent': 'create_multiple_operations',
             'confidence': 0.99,
-            'operations': [
+            'updates': [
                 {
                     'source_index': 1,
-                    'intent': 'create_expenditure',
-                    'amount': '704.34',
                     'wallet_id': str(self.wallet_alpha.id),
-                    'cash_flow_item_id': str(self.expense_item.id),
-                    'merchant': 'Магнит',
-                    'description': 'Продукты',
-                    'comment': 'Магнит -704,34 ₽',
-                    'occurred_at': '2024-04-22T17:35:00+03:00',
-                    'operation_sign': 'outgoing',
                 },
                 {
                     'source_index': 2,
-                    'intent': 'create_expenditure',
-                    'amount': '70.00',
                     'wallet_id': str(self.wallet_alpha.id),
                     'cash_flow_item_id': str(self.expense_item.id),
-                    'merchant': 'Осетинские Пироги',
-                    'description': 'Продукты',
-                    'comment': 'Осетинские Пироги -70 ₽',
-                    'occurred_at': '2024-04-22T17:36:00+03:00',
-                    'operation_sign': 'outgoing',
                 },
             ],
+            'exclude': [],
         }
         provider = type(
             'MockProvider',

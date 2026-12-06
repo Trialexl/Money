@@ -286,6 +286,29 @@ def _is_transfer_command(text):
     ))
 
 
+def _explicit_financial_intent(text):
+    """Return a user-forced financial intent when classification is explicit."""
+    normalized = _normalize_text(text)
+    if not normalized:
+        return None
+
+    expense_patterns = (
+        r'\bэто\s+(?:именно\s+)?(?:расход|трата|списание)\b',
+        r'\b(?:считай|считать|учти|учитывай|запиши|записывай|оформи)\w*\s+(?:это\s+)?как\s+(?:расход|трату|списание)\b',
+        r'\bне\s+перевод\w*[,;:\s]+(?:а\s+)?(?:расход|трата|списание)\b',
+    )
+    if any(re.search(pattern, normalized) for pattern in expense_patterns):
+        return INTENT_CREATE_EXPENDITURE
+
+    receipt_patterns = (
+        r'\bэто\s+(?:именно\s+)?(?:доход|приход|поступление)\b',
+        r'\b(?:считай|считать|учти|учитывай|запиши|записывай|оформи)\w*\s+(?:это\s+)?как\s+(?:доход|приход|поступление)\b',
+    )
+    if any(re.search(pattern, normalized) for pattern in receipt_patterns):
+        return INTENT_CREATE_RECEIPT
+    return None
+
+
 def _collect_fallback_text(*parts):
     chunks = []
     for part in parts:
@@ -1228,6 +1251,7 @@ class OpenRouterIntentProvider:
             'Для таких строк нужен wallet_hint одного кошелька, а wallet_from_hint и wallet_to_hint не нужны. '
             'Аналогично «все/всё доходы» означает create_receipt с operation_sign=incoming. '
             'Для каждой операции из списка укажи source_index: номер строки на исходном скриншоте сверху вниз, начиная с 1. '
+            'В visible_operation_count укажи число денежных строк, которые должны остаться в operations после указаний пользователя. '
             'Если строка была исключена по указанию пользователя, просто не включай ее в operations. '
             'Игнорируй бонусные баллы, кешбэк в баллах, награды, счетчики и нефинансовые элементы. '
             f'{force_note}'
@@ -1270,6 +1294,7 @@ class OpenRouterIntentProvider:
             '"period_month": null, "period_month_from": null, "period_month_to": null, '
             '"instrument_hint": null, "investment_account_hint": null, '
             '"quantity": null, "price_usd": null, "amount_usd": null, "fee_usd": null, '
+            '"visible_operation_count": null, '
             '"operations": [{"source_index": 1, "intent": "...", "amount": "0.00", "merchant": "..."}] | null}. '
             'operation_sign может быть incoming, outgoing, transfer или null. '
             'amount возвращай числом без знака валюты и без символа ₽, а направление отражай в operation_sign. '
@@ -1334,27 +1359,25 @@ class OpenRouterIntentProvider:
         return (
             'Ты уточняешь список финансовых операций, ранее распознанных с одного скриншота. '
             'Верни только JSON без пояснений. '
-            'Перечитай изображение и текстовые указания пользователя, затем верни полный актуальный список операций, '
-            'которые нужно создать после этого ответа пользователя. '
-            'Не возвращай patch, команды update/exclude или diff. Возвращай только итоговый список операций целиком. '
-            'Если пользователь просит пропустить строку, просто не включай ее в operations. '
-            'Если пользователь уточняет статью или кошелек для конкретной строки, примени это только к нужной строке. '
-            'Если пользователь уточняет кошелек или статью без номера строки, примени уточнение ко всем строкам, '
-            'для которых это подходит и которые еще не заполнены. '
+            'Верни только точечные изменения к текущему черновику, не переписывай список целиком. '
+            'В updates включай только строки и поля, которые пользователь явно исправил или уточнил. '
+            'Неизмененные строки и поля не включай. Никогда не удаляй строку только потому, что не упомянул ее. '
+            'В exclude включай source_index только если пользователь явно попросил исключить эту строку. '
+            'Если пользователь уточняет статью или кошелек без номера строки, добавь updates только для строк, '
+            'к которым это указание однозначно относится и где поле еще не заполнено. '
             'Сохраняй исходные номера строк source_index из текущего черновика. Не перенумеровывай. '
+            'Не добавляй новых строк, которых нет в текущем черновике. '
             'Используй только доступные кошельки и статьи из справочников. '
             'Если уверен, возвращай wallet_id / wallet_from_id / wallet_to_id / cash_flow_item_id. '
             'Если id определить нельзя, верни соответствующий hint по точному имени из справочника. '
-            'Если какое-то поле после ответа пользователя все еще неизвестно, оставь его null. '
             'Схема JSON: '
-            '{"intent":"create_multiple_operations","confidence":0.0,"operations":['
-            '{"source_index":1,"intent":"create_expenditure","amount":"0.00","wallet_id":null,'
+            '{"confidence":0.0,"updates":['
+            '{"source_index":1,"intent":null,"amount":null,"wallet_id":null,'
             '"wallet_hint":null,"wallet_from_id":null,"wallet_from_hint":null,'
             '"wallet_to_id":null,"wallet_to_hint":null,"cash_flow_item_id":null,'
-            '"cash_flow_item_hint":null,"merchant":null,"bank_name":null,"description":null,'
-            '"occurred_at":null,"operation_sign":null,"comment":null,"include_in_budget":false}'
-            ']}. '
-            'Не добавляй новых строк, которых нет на скриншоте. '
+            '"cash_flow_item_hint":null,"occurred_at":null,"operation_sign":null,'
+            '"comment":null,"include_in_budget":null}'
+            '],"exclude":[]}. '
             'Текущий черновик операций: '
             f'{json.dumps(current_payload or {}, ensure_ascii=False)}. '
             'История ответов пользователя: '
@@ -1478,6 +1501,18 @@ class RuleBasedIntentProvider:
 
         amount = _extract_amount_from_text(text)
         wallet_mentions = _wallet_mentions(normalized_text, wallets)
+        explicit_intent = _explicit_financial_intent(text)
+
+        if explicit_intent in {INTENT_CREATE_EXPENDITURE, INTENT_CREATE_RECEIPT}:
+            return {
+                'intent': explicit_intent,
+                'confidence': 1.0,
+                'amount': _serialize_decimal(amount),
+                'wallet_hint': wallet_mentions[0] if wallet_mentions else None,
+                'comment': text,
+                'cash_flow_item_hint': _extract_cash_flow_item_hint(text, wallets),
+                'operation_sign': 'outgoing' if explicit_intent == INTENT_CREATE_EXPENDITURE else 'incoming',
+            }
 
         if 'остатки' in normalized_text or 'балансы' in normalized_text:
             return {
@@ -2507,13 +2542,30 @@ class AiOperationService:
         context = context or self.build_context()
         batch_raw = dict(parsed)
         operations = batch_raw.pop('operations', []) or []
+        # Row evidence must never leak from the batch envelope into sibling rows.
+        # Only genuinely shared context (for example bank/wallet and confidence)
+        # may be inherited. Explicit global user instructions are applied later
+        # from source_text, independently of model placement.
+        row_local_fields = {
+            'amount', 'cash_flow_item_id', 'cash_flow_item_hint', 'comment',
+            'description', 'merchant', 'occurred_at', 'operation_sign',
+            'source_index',
+        }
+        batch_defaults = {
+            key: value for key, value in batch_raw.items()
+            if key not in row_local_fields
+        }
         forced_intent = _forced_batch_financial_intent(source_text)
+        if not forced_intent and len(operations) == 1:
+            explicit_intent = _explicit_financial_intent(source_text)
+            if explicit_intent in {INTENT_CREATE_EXPENDITURE, INTENT_CREATE_RECEIPT}:
+                forced_intent = explicit_intent
         normalized_items = []
 
         for fallback_index, item_raw in enumerate(operations, start=1):
             if not isinstance(item_raw, dict):
                 continue
-            merged_raw = dict(batch_raw)
+            merged_raw = dict(batch_defaults)
             merged_raw.update(item_raw)
             if forced_intent:
                 merged_raw['intent'] = forced_intent
@@ -2533,7 +2585,7 @@ class AiOperationService:
                 item_raw.get('wallet_hint') or batch_raw.get('wallet_hint'),
                 item_raw.get('wallet_from_hint') or batch_raw.get('wallet_from_hint'),
                 item_raw.get('wallet_to_hint') or batch_raw.get('wallet_to_hint'),
-                item_raw.get('cash_flow_item_hint') or batch_raw.get('cash_flow_item_hint'),
+                item_raw.get('cash_flow_item_hint'),
             )
             normalized_items.append(
                 self._normalize_parsed(
@@ -2654,14 +2706,16 @@ class AiOperationService:
         except Exception:
             return None
 
-        if not isinstance(revised, dict) or not isinstance(revised.get('operations'), list):
+        if not isinstance(revised, dict):
+            return None
+        has_updates = isinstance(revised.get('updates'), list)
+        has_legacy_operations = isinstance(revised.get('operations'), list)
+        if not has_updates and not has_legacy_operations and not isinstance(revised.get('exclude'), list):
             return None
 
-        normalized = self._normalize_parsed_batch(
-            revised,
-            source_text=source_text,
-            context=self.build_context(),
-            image_based=True,
+        normalized = self.apply_batch_provider_revision(
+            normalized_payload=normalized_payload,
+            revision=revised,
         )
         return {
             'provider_name': actual_provider_name,
@@ -2721,6 +2775,91 @@ class AiOperationService:
 
         updated['raw'] = raw
         return updated
+
+    def apply_batch_provider_revision(self, *, normalized_payload, revision):
+        """Apply model-proposed row patches without replacing the batch."""
+        normalized = self.deserialize_normalized_batch(normalized_payload)
+        updates = revision.get('updates')
+        if not isinstance(updates, list):
+            # Backward compatibility: a legacy full-list response is treated as
+            # a set of updates. Omitted rows are never interpreted as deletion.
+            updates = revision.get('operations') if isinstance(revision.get('operations'), list) else []
+
+        updates_by_index = {}
+        for update in updates:
+            if not isinstance(update, dict):
+                continue
+            raw_source_index = update.get('source_index')
+            if raw_source_index is None:
+                continue
+            try:
+                source_index = int(raw_source_index)
+            except (TypeError, ValueError):
+                continue
+            if source_index > 0:
+                updates_by_index[source_index] = update
+
+        excluded_indexes = set()
+        for value in revision.get('exclude') or []:
+            try:
+                source_index = int(value)
+            except (TypeError, ValueError):
+                continue
+            if source_index > 0:
+                excluded_indexes.add(source_index)
+
+        updated_items = []
+        for item in normalized.get('items', []):
+            if not isinstance(item, dict):
+                continue
+            raw_source_index = item.get('source_index')
+            if raw_source_index is None:
+                continue
+            try:
+                source_index = int(raw_source_index)
+            except (TypeError, ValueError):
+                continue
+            if source_index in excluded_indexes:
+                continue
+
+            update = updates_by_index.get(source_index)
+            updated_item = item
+            if update:
+                updated_item = self.apply_confirmation_patch(normalized=item, patch=update)
+                if 'include_in_budget' in update and update.get('include_in_budget') is not None:
+                    updated_item['include_in_budget'] = bool(update.get('include_in_budget'))
+                if update.get('occurred_at'):
+                    updated_item['occurred_at'] = _parse_datetime_value(update.get('occurred_at'))
+                if update.get('operation_sign'):
+                    updated_item['operation_sign'] = update.get('operation_sign')
+
+                intent = updated_item.get('intent')
+                if intent in {INTENT_CREATE_EXPENDITURE, INTENT_CREATE_RECEIPT}:
+                    updated_item['wallet'] = updated_item.get('wallet') or updated_item.get('wallet_from')
+                    updated_item['wallet_from'] = None
+                    updated_item['wallet_to'] = None
+                    updated_item['operation_sign'] = (
+                        'outgoing' if intent == INTENT_CREATE_EXPENDITURE else 'incoming'
+                    )
+                elif intent == INTENT_CREATE_TRANSFER:
+                    updated_item['wallet'] = None
+                    updated_item['cash_flow_item'] = None
+                    updated_item['operation_sign'] = 'transfer'
+
+            updated_item['source_index'] = source_index
+            updated_items.append(updated_item)
+
+        raw = dict(normalized.get('raw') or {})
+        if excluded_indexes and raw.get('visible_operation_count') is not None:
+            raw['visible_operation_count'] = len(updated_items)
+        return {
+            'batch': True,
+            'intent': self._batch_intent(updated_items),
+            'confidence': float(revision.get('confidence') or normalized.get('confidence') or 0.0),
+            'image_based': bool(normalized.get('image_based')),
+            'items': updated_items,
+            'raw': raw,
+        }
 
     def apply_confirmation_patch_to_batch(self, *, normalized, patch):
         return {
@@ -2892,6 +3031,10 @@ class AiOperationService:
         updated = dict(normalized)
         updated['items'] = updated_items
         updated['intent'] = self._batch_intent(updated_items)
+        updated_raw = dict(updated.get('raw') or {})
+        if updated_raw.get('visible_operation_count') is not None:
+            updated_raw['visible_operation_count'] = len(updated_items)
+        updated['raw'] = updated_raw
         return updated, excluded_indexes
 
     def _build_empty_batch_result(self, *, provider_name, normalized, excluded_indexes):
@@ -3065,6 +3208,7 @@ class AiOperationService:
             FINAL_CONFIRMATION_FIELD: 'подтверждение создания',
             'binding': 'привязка Telegram',
             'intent': 'тип команды',
+            'batch_structure': 'структура строк скриншота',
         }.get(field_name, field_name)
 
     def _build_batch_missing_fields_by_item(self, item_results):
@@ -3082,7 +3226,66 @@ class AiOperationService:
             })
         return details
 
+    def _batch_structure_errors(self, normalized):
+        items = [item for item in normalized.get('items', []) if isinstance(item, dict)]
+        errors = []
+        if not items:
+            errors.append('empty_batch')
+            return errors
+
+        source_indexes = []
+        for item in items:
+            raw_source_index = item.get('source_index')
+            if raw_source_index is None:
+                errors.append('invalid_source_index')
+                continue
+            try:
+                source_index = int(raw_source_index)
+            except (TypeError, ValueError):
+                errors.append('invalid_source_index')
+                continue
+            if source_index <= 0:
+                errors.append('invalid_source_index')
+            source_indexes.append(source_index)
+        if len(source_indexes) != len(set(source_indexes)):
+            errors.append('duplicate_source_index')
+
+        raw = normalized.get('raw') or {}
+        expected_count = raw.get('visible_operation_count')
+        if expected_count is not None:
+            try:
+                expected_count = int(expected_count)
+            except (TypeError, ValueError):
+                errors.append('invalid_visible_operation_count')
+            else:
+                if expected_count != len(items):
+                    errors.append('operation_count_mismatch')
+        return list(dict.fromkeys(errors))
+
     def _create_multiple_financial_documents(self, normalized, *, provider_name, dry_run, include_wallet_balances=False):
+        structure_errors = self._batch_structure_errors(normalized)
+        if structure_errors:
+            preview = self._build_batch_preview([
+                {'preview': self._build_preview_for_item(item)}
+                for item in normalized.get('items', [])
+                if isinstance(item, dict)
+            ])
+            return {
+                'status': 'needs_confirmation',
+                'intent': normalized.get('intent', INTENT_CREATE_MULTIPLE_OPERATIONS),
+                'provider': provider_name,
+                'confidence': float(normalized.get('confidence') or 0.0),
+                'reply_text': (
+                    'Не могу безопасно сопоставить строки скриншота: номера строк повторяются, '
+                    'пропущены или количество операций изменилось. Отправь скриншот заново.'
+                ),
+                'missing_fields': ['batch_structure'],
+                'batch_errors': structure_errors,
+                'options': {},
+                'preview': preview,
+                'parsed': normalized,
+            }
+
         item_results = [
             self._create_financial_document(item, provider_name=provider_name, dry_run=True)
             for item in normalized.get('items', [])
@@ -3707,7 +3910,14 @@ class AiOperationService:
         intent = parsed.get('intent') or INTENT_UNKNOWN
         if intent not in SUPPORTED_INTENTS:
             intent = INTENT_UNKNOWN
+        explicit_intent = _explicit_financial_intent(source_text)
+        if explicit_intent in {INTENT_CREATE_EXPENDITURE, INTENT_CREATE_RECEIPT}:
+            intent = explicit_intent
         operation_sign = parsed.get('operation_sign')
+        if explicit_intent == INTENT_CREATE_EXPENDITURE:
+            operation_sign = 'outgoing'
+        elif explicit_intent == INTENT_CREATE_RECEIPT:
+            operation_sign = 'incoming'
         if intent == INTENT_UNKNOWN and operation_sign == 'incoming':
             intent = INTENT_CREATE_RECEIPT
         elif intent == INTENT_UNKNOWN and operation_sign == 'outgoing':
@@ -3742,6 +3952,8 @@ class AiOperationService:
                 cash_flow_item = _match_cash_flow_item_by_hint(extracted_hint)
 
         wallet_hint = parsed.get('wallet_hint') or parsed.get('bank_name')
+        if explicit_intent in {INTENT_CREATE_EXPENDITURE, INTENT_CREATE_RECEIPT}:
+            wallet_hint = wallet_hint or parsed.get('wallet_from_hint')
         wallet = Wallet.objects.filter(pk=explicit_wallet_id).first() if explicit_wallet_id else None
         if wallet is None:
             wallet = _match_wallet_by_hint(wallet_hint)
