@@ -4073,6 +4073,76 @@ class AiAssistantApiTests(TestCase):
         self.assertEqual(request_headers['x-title'], 'LK Test')
         self.assertEqual(request_payload['max_tokens'], 4096)
 
+    def test_openrouter_reclassifies_batch_categories_per_row(self):
+        provider = ai_service.OpenRouterIntentProvider(
+            api_key='openrouter-test-key',
+            model_name='google/gemini-3.5-flash-lite',
+        )
+        first_payload = {
+            'intent': 'create_multiple_operations',
+            'cash_flow_item_hint': 'Продукты, супермаркет',
+            'operations': [
+                {
+                    'source_index': 1,
+                    'intent': 'create_expenditure',
+                    'amount': '804.95',
+                    'merchant': 'Магнит',
+                    'cash_flow_item_hint': None,
+                },
+                {
+                    'source_index': 2,
+                    'intent': 'create_expenditure',
+                    'amount': '69.00',
+                    'merchant': 'ЭтоАптека',
+                    'cash_flow_item_hint': None,
+                },
+            ],
+        }
+        classification_payload = {
+            'operations': [
+                {'source_index': 1, 'cash_flow_item_hint': 'Продукты, супермаркет'},
+                {'source_index': 2, 'cash_flow_item_hint': 'Медицина, лекарства'},
+            ],
+        }
+
+        class _FakeResponse:
+            def __init__(self, content):
+                self.content = content
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+            def read(self):
+                return json.dumps({
+                    'choices': [{'message': {'content': json.dumps(self.content)}}],
+                }).encode('utf-8')
+
+        context = {
+            'cash_flow_items': [
+                {'name': 'Продукты, супермаркет'},
+                {'name': 'Медицина, лекарства'},
+            ],
+        }
+        with patch(
+            'money.ai_service.request.urlopen',
+            side_effect=[_FakeResponse(first_payload), _FakeResponse(classification_payload)],
+        ) as mocked_urlopen:
+            result = provider.parse(
+                text='Альфа',
+                image_bytes=b'bank-screenshot',
+                image_mime_type='image/png',
+                context=context,
+            )
+
+        self.assertEqual(mocked_urlopen.call_count, 2)
+        self.assertEqual(result['operations'][0]['amount'], '804.95')
+        self.assertEqual(result['operations'][1]['amount'], '69.00')
+        self.assertEqual(result['operations'][0]['cash_flow_item_hint'], 'Продукты, супермаркет')
+        self.assertEqual(result['operations'][1]['cash_flow_item_hint'], 'Медицина, лекарства')
+
     def test_openrouter_prompt_includes_wallet_and_cash_flow_context(self):
         provider = ai_service.OpenRouterIntentProvider(
             api_key='openrouter-test-key',

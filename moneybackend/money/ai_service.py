@@ -1091,7 +1091,8 @@ class OpenRouterIntentProvider:
         self.model_name = model_name
 
     def parse(self, *, text=None, image_bytes=None, image_mime_type=None, context=None):
-        prompt = self._build_prompt(text=text, context=context or {})
+        context = context or {}
+        prompt = self._build_prompt(text=text, context=context)
         content = [{'type': 'text', 'text': prompt}]
         if image_bytes:
             content.append({
@@ -1104,7 +1105,85 @@ class OpenRouterIntentProvider:
                 }
             })
 
-        return self._request_json(content)
+        parsed = self._request_json(content)
+        if image_bytes and self._batch_needs_row_categories(parsed):
+            try:
+                classified = self._request_json([{
+                    'type': 'text',
+                    'text': self._build_batch_category_prompt(parsed=parsed, context=context),
+                }])
+            except ValueError:
+                return parsed
+            self._merge_batch_row_categories(parsed=parsed, classified=classified)
+        return parsed
+
+    def _batch_needs_row_categories(self, parsed):
+        if not isinstance(parsed, dict):
+            return False
+        operations = parsed.get('operations')
+        if not isinstance(operations, list) or len(operations) < 2:
+            return False
+        default_intent = parsed.get('intent')
+        return any(
+            isinstance(item, dict)
+            and (item.get('intent') or default_intent) in {INTENT_CREATE_EXPENDITURE, INTENT_CREATE_RECEIPT}
+            and not item.get('cash_flow_item_hint')
+            for item in operations
+        )
+
+    def _build_batch_category_prompt(self, *, parsed, context):
+        rows = [
+            {
+                'source_index': item.get('source_index'),
+                'intent': item.get('intent') or parsed.get('intent'),
+                'merchant': item.get('merchant'),
+                'description': item.get('description'),
+                'comment': item.get('comment'),
+                'current_cash_flow_item_hint': item.get('cash_flow_item_hint'),
+            }
+            for item in parsed.get('operations') or []
+            if isinstance(item, dict)
+        ]
+        return (
+            'Ты классифицируешь уже извлеченные финансовые строки. Верни только JSON без пояснений. '
+            'Не добавляй, не удаляй и не перенумеровывай строки. '
+            'Для каждой строки расхода или дохода выбери отдельный cash_flow_item_hint только из доступных статей. '
+            'Не используй одну общую статью для всех строк. Если статью нельзя уверенно определить, верни null. '
+            'Не возвращай и не изменяй суммы, intent, merchant или другие поля. '
+            'Схема: {"operations":[{"source_index":1,"cash_flow_item_hint":"точное имя" | null}]}. '
+            f'Строки: {json.dumps(rows, ensure_ascii=False)}. '
+            f'Доступные статьи: {json.dumps(context.get("cash_flow_items", []), ensure_ascii=False)}.'
+        )
+
+    def _merge_batch_row_categories(self, *, parsed, classified):
+        classified_operations = classified.get('operations') if isinstance(classified, dict) else None
+        if not isinstance(classified_operations, list):
+            return
+        hints_by_index = {}
+        for item in classified_operations:
+            if not isinstance(item, dict) or not item.get('cash_flow_item_hint'):
+                continue
+            raw_source_index = item.get('source_index')
+            if raw_source_index is None:
+                continue
+            try:
+                source_index = int(raw_source_index)
+            except (TypeError, ValueError):
+                continue
+            hints_by_index[source_index] = item.get('cash_flow_item_hint')
+
+        for item in parsed.get('operations') or []:
+            if not isinstance(item, dict) or item.get('cash_flow_item_hint'):
+                continue
+            raw_source_index = item.get('source_index')
+            if raw_source_index is None:
+                continue
+            try:
+                source_index = int(raw_source_index)
+            except (TypeError, ValueError):
+                continue
+            if source_index in hints_by_index:
+                item['cash_flow_item_hint'] = hints_by_index[source_index]
 
     def resolve_confirmation(
         self,
