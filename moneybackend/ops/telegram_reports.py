@@ -2,7 +2,6 @@ import json
 import urllib.error
 import urllib.request
 from decimal import Decimal
-from html import escape
 
 from django.conf import settings
 from django.utils import timezone
@@ -21,7 +20,7 @@ def _format_money(value):
     amount = abs(value).quantize(Decimal('0.01'))
     whole, fraction = f'{amount:.2f}'.split('.')
     grouped = f'{int(whole):,}'.replace(',', ' ')
-    return f'{sign}{grouped}.{fraction} $'
+    return f'{sign}{grouped}.{fraction} \\$'
 
 
 def _format_signed_money(value):
@@ -51,31 +50,6 @@ def _format_rebalance(position):
     return f'{prefix}{signed.quantize(Decimal("0.01"))}'
 
 
-def _render_table(rows):
-    headers = ('Актив', 'Стоимость', 'P/L $ (%)', 'Ребаланс')
-    widths = [len(header) for header in headers]
-    for row in rows:
-        for index, value in enumerate(row):
-            widths[index] = max(widths[index], len(value))
-
-    def border(left, middle, right, fill='─'):
-        return left + middle.join(fill * (width + 2) for width in widths) + right
-
-    def line(values):
-        cells = []
-        for index, value in enumerate(values):
-            cells.append(f' {value:<{widths[index]}} ' if index == 0 else f' {value:>{widths[index]}} ')
-        return '│' + '│'.join(cells) + '│'
-
-    result = [border('┌', '┬', '┐'), line(headers), border('├', '┼', '┤')]
-    for index, row in enumerate(rows):
-        result.append(line(row))
-        if index != len(rows) - 1:
-            result.append(border('├', '┼', '┤'))
-    result.append(border('└', '┴', '┘'))
-    return '\n'.join(result)
-
-
 def _default_portfolio_for_user(user):
     portfolio = InvestmentPortfolio.objects.filter(user=user, is_default=True).first()
     if portfolio is not None:
@@ -99,53 +73,54 @@ def build_portfolio_report_text(portfolio):
     ]
 
     lines = [
-        f'<b>💼 {escape(portfolio.name)}</b>',
+        f'**💼 {portfolio.name}**',
         '',
-        f'<b>Стоимость:</b> {_format_money(totals.get("current_value_usd"))}',
-        f'<b>P/L:</b> {_format_signed_money(totals.get("total_pl_usd"))} ({_format_percent(totals.get("return_percent"))})',
+        f'**Стоимость:** {_format_money(totals.get("current_value_usd"))}',
+        f'**P/L:** {_format_signed_money(totals.get("total_pl_usd"))} ({_format_percent(totals.get("return_percent"))})',
         '',
-        f'<b>Себестоимость:</b> {_format_money(totals.get("cost_basis_usd"))}',
-        f'<b>Реализованный P/L:</b> {_format_signed_money(totals.get("realized_pl_usd"))}',
+        f'**Себестоимость:** {_format_money(totals.get("cost_basis_usd"))}',
+        f'**Реализованный P/L:** {_format_signed_money(totals.get("realized_pl_usd"))}',
     ]
 
     latest_price_at = totals.get('latest_price_at')
     if latest_price_at is not None:
         lines.extend([
             '',
-            f'<b>Цены:</b> {timezone.localtime(latest_price_at).strftime("%d.%m.%Y %H:%M")}',
+            f'**Цены:** {timezone.localtime(latest_price_at).strftime("%d.%m.%Y %H:%M")}',
         ])
     if not totals.get('valuation_complete', True):
         lines.append('⚠️ Есть активы без актуальной цены.')
 
     if positions:
-        table_rows = []
+        table_rows = [
+            '| Актив | Стоимость | P/L \\$ (%) | Ребаланс |',
+            '|---|---:|---:|---:|',
+        ]
         outside_tolerance = []
         for position in positions:
             ticker = position.get('instrument_ticker') or '—'
             pl = _format_table_money(position.get('total_pl_usd'))
             percent = _format_percent(position.get('return_percent'))
-            table_rows.append((
-                ticker,
-                _format_table_money(position.get('current_value_usd')),
-                f'{pl} ({percent})',
-                _format_rebalance(position),
-            ))
+            table_rows.append(
+                f'| {ticker} | {_format_table_money(position.get("current_value_usd"))} '
+                f'| {pl} ({percent}) | {_format_rebalance(position)} |'
+            )
             if position.get('is_within_tolerance') is False:
                 outside_tolerance.append(ticker)
 
         lines.extend([
             '',
-            '────────────',
+            *table_rows,
             '',
-            f'<pre>{escape(_render_table(table_rows))}</pre>',
+            f'**Вне допуска:** {", ".join(outside_tolerance) if outside_tolerance else "нет"}',
             '',
-            f'<b>Вне допуска:</b> {escape(", ".join(outside_tolerance) if outside_tolerance else "нет")}',
+            '<details>',
+            '<summary>Как читать ребаланс</summary>',
             '',
-            '<blockquote expandable><b>Как читать ребаланс</b>\n\n'
             'Положительное значение — купить или добавить актив. '
             'Отрицательное — продать или сократить. Значение показывает изменение до целевой доли.\n\n'
-            '«Вне допуска» перечисляет активы, чья текущая доля вышла за заданный коридор.'
-            '</blockquote>',
+            '«Вне допуска» перечисляет активы, чья текущая доля вышла за заданный коридор.',
+            '</details>',
         ])
 
     return '\n'.join(lines)
@@ -160,12 +135,13 @@ def _telegram_api_url(method):
 def _send_telegram_message(chat_id, text, *, urlopen=None):
     urlopen = urlopen or urllib.request.urlopen
     request = urllib.request.Request(
-        _telegram_api_url('sendMessage'),
+        _telegram_api_url('sendRichMessage'),
         data=json.dumps({
             'chat_id': chat_id,
-            'text': text,
-            'parse_mode': 'HTML',
-            'disable_web_page_preview': True,
+            'rich_message': {
+                'markdown': text,
+                'skip_entity_detection': True,
+            },
         }).encode('utf-8'),
         headers={'Content-Type': 'application/json'},
         method='POST',
