@@ -15,6 +15,7 @@ from investments.models import (
     InvestmentAccount,
     InvestmentOperation,
     InvestmentPortfolio,
+    InvestmentTargetAllocation,
 )
 from money.models import TelegramUserBinding
 from users.models import CustomUser
@@ -287,14 +288,30 @@ class ScheduledJobsTests(TestCase):
         portfolio = InvestmentPortfolio.objects.create(user=user, name='Крипта', is_default=True)
         account = InvestmentAccount.objects.create(portfolio=portfolio, name='Биржа')
         instrument = Instrument.objects.create(type=Instrument.TYPE_CRYPTO, ticker='BTC', name='Bitcoin')
+        InvestmentTargetAllocation.objects.create(
+            portfolio=portfolio,
+            instrument=instrument,
+            target_percent=Decimal('90.00'),
+            tolerance_percent=Decimal('5.00'),
+        )
         InvestmentOperation.objects.create(
             portfolio=portfolio,
             account=account,
             instrument=instrument,
             operation_type=InvestmentOperation.TYPE_BUY,
-            quantity=Decimal('1.0000000000'),
-            price_usd=Decimal('100.00000000'),
+            quantity=Decimal('2.0000000000'),
+            price_usd=Decimal('50.00000000'),
             amount_usd=Decimal('100.00'),
+            date=timezone.now(),
+        )
+        InvestmentOperation.objects.create(
+            portfolio=portfolio,
+            account=account,
+            instrument=instrument,
+            operation_type=InvestmentOperation.TYPE_SELL,
+            quantity=Decimal('1.0000000000'),
+            price_usd=Decimal('75.00000000'),
+            amount_usd=Decimal('75.00'),
             date=timezone.now(),
         )
         InstrumentPriceSnapshot.objects.create(
@@ -329,7 +346,16 @@ class ScheduledJobsTests(TestCase):
         self.assertEqual(timeout, 20)
         self.assertIn('/bottelegram-token/sendMessage', request.full_url)
         self.assertEqual(payload['chat_id'], 2002)
-        self.assertIn('💼 Крипта', payload['text'])
-        self.assertIn('Стоимость: 120.00 $', payload['text'])
-        self.assertIn('P/L: +20.00 $', payload['text'])
+        self.assertEqual(payload['parse_mode'], 'HTML')
+        self.assertIn('<b>💼 Крипта</b>', payload['text'])
+        self.assertIn('<b>Стоимость:</b> 120.00 $', payload['text'])
+        self.assertIn('<b>P/L:</b> +95.00 $ (190.00%)', payload['text'])
+        self.assertIn('<b>Реализованный P/L:</b> +25.00 $', payload['text'])
+        self.assertIn('<pre>', payload['text'])
+        self.assertIn('Актив', payload['text'])
+        self.assertIn('Ребаланс', payload['text'])
         self.assertIn('BTC', payload['text'])
+        self.assertIn('-12.00', payload['text'])
+        self.assertIn('<b>Вне допуска:</b> BTC', payload['text'])
+        self.assertIn('<blockquote expandable>', payload['text'])
+        self.assertIn('<b>Как читать ребаланс</b>', payload['text'])

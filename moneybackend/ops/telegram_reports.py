@@ -2,6 +2,7 @@ import json
 import urllib.error
 import urllib.request
 from decimal import Decimal
+from html import escape
 
 from django.conf import settings
 from django.utils import timezone
@@ -35,6 +36,46 @@ def _format_percent(value):
     return f'{value.quantize(Decimal("0.01"))}%'
 
 
+def _format_table_money(value):
+    value = Decimal(value or ZERO_AMOUNT).quantize(Decimal('1'))
+    return f'{value:,.0f}'.replace(',', ' ')
+
+
+def _format_rebalance(position):
+    amount = position.get('rebalance_amount_usd')
+    action = position.get('rebalance_action')
+    if amount is None or action == 'hold':
+        return '0.00'
+    signed = amount if action == 'buy' else -amount
+    prefix = '+' if signed > ZERO_AMOUNT else ''
+    return f'{prefix}{signed.quantize(Decimal("0.01"))}'
+
+
+def _render_table(rows):
+    headers = ('Актив', 'Стоимость', 'P/L $ (%)', 'Ребаланс')
+    widths = [len(header) for header in headers]
+    for row in rows:
+        for index, value in enumerate(row):
+            widths[index] = max(widths[index], len(value))
+
+    def border(left, middle, right, fill='─'):
+        return left + middle.join(fill * (width + 2) for width in widths) + right
+
+    def line(values):
+        cells = []
+        for index, value in enumerate(values):
+            cells.append(f' {value:<{widths[index]}} ' if index == 0 else f' {value:>{widths[index]}} ')
+        return '│' + '│'.join(cells) + '│'
+
+    result = [border('┌', '┬', '┐'), line(headers), border('├', '┼', '┤')]
+    for index, row in enumerate(rows):
+        result.append(line(row))
+        if index != len(rows) - 1:
+            result.append(border('├', '┼', '┤'))
+    result.append(border('└', '┴', '┘'))
+    return '\n'.join(result)
+
+
 def _default_portfolio_for_user(user):
     portfolio = InvestmentPortfolio.objects.filter(user=user, is_default=True).first()
     if portfolio is not None:
@@ -58,27 +99,54 @@ def build_portfolio_report_text(portfolio):
     ]
 
     lines = [
-        f'💼 {portfolio.name}',
-        f'Стоимость: {_format_money(totals.get("current_value_usd"))}',
-        f'P/L: {_format_signed_money(totals.get("total_pl_usd"))} ({_format_percent(totals.get("return_percent"))})',
-        f'Себестоимость: {_format_money(totals.get("cost_basis_usd"))}',
+        f'<b>💼 {escape(portfolio.name)}</b>',
+        '',
+        f'<b>Стоимость:</b> {_format_money(totals.get("current_value_usd"))}',
+        f'<b>P/L:</b> {_format_signed_money(totals.get("total_pl_usd"))} ({_format_percent(totals.get("return_percent"))})',
+        '',
+        f'<b>Себестоимость:</b> {_format_money(totals.get("cost_basis_usd"))}',
+        f'<b>Реализованный P/L:</b> {_format_signed_money(totals.get("realized_pl_usd"))}',
     ]
 
     latest_price_at = totals.get('latest_price_at')
     if latest_price_at is not None:
-        lines.append(f'Цены: {timezone.localtime(latest_price_at).strftime("%d.%m.%Y %H:%M")}')
+        lines.extend([
+            '',
+            f'<b>Цены:</b> {timezone.localtime(latest_price_at).strftime("%d.%m.%Y %H:%M")}',
+        ])
     if not totals.get('valuation_complete', True):
         lines.append('⚠️ Есть активы без актуальной цены.')
 
     if positions:
-        lines.append('')
-        lines.append('Топ позиций:')
-        for index, position in enumerate(positions[:5], start=1):
-            ticker = position.get('instrument_ticker') or ''
-            value = _format_money(position.get('current_value_usd'))
-            pl = _format_signed_money(position.get('total_pl_usd'))
+        table_rows = []
+        outside_tolerance = []
+        for position in positions:
+            ticker = position.get('instrument_ticker') or '—'
+            pl = _format_table_money(position.get('total_pl_usd'))
             percent = _format_percent(position.get('return_percent'))
-            lines.append(f'{index}. {ticker}: {value} | P/L {pl} ({percent})')
+            table_rows.append((
+                ticker,
+                _format_table_money(position.get('current_value_usd')),
+                f'{pl} ({percent})',
+                _format_rebalance(position),
+            ))
+            if position.get('is_within_tolerance') is False:
+                outside_tolerance.append(ticker)
+
+        lines.extend([
+            '',
+            '────────────',
+            '',
+            f'<pre>{escape(_render_table(table_rows))}</pre>',
+            '',
+            f'<b>Вне допуска:</b> {escape(", ".join(outside_tolerance) if outside_tolerance else "нет")}',
+            '',
+            '<blockquote expandable><b>Как читать ребаланс</b>\n\n'
+            'Положительное значение — купить или добавить актив. '
+            'Отрицательное — продать или сократить. Значение показывает изменение до целевой доли.\n\n'
+            '«Вне допуска» перечисляет активы, чья текущая доля вышла за заданный коридор.'
+            '</blockquote>',
+        ])
 
     return '\n'.join(lines)
 
@@ -93,7 +161,12 @@ def _send_telegram_message(chat_id, text, *, urlopen=None):
     urlopen = urlopen or urllib.request.urlopen
     request = urllib.request.Request(
         _telegram_api_url('sendMessage'),
-        data=json.dumps({'chat_id': chat_id, 'text': text}).encode('utf-8'),
+        data=json.dumps({
+            'chat_id': chat_id,
+            'text': text,
+            'parse_mode': 'HTML',
+            'disable_web_page_preview': True,
+        }).encode('utf-8'),
         headers={'Content-Type': 'application/json'},
         method='POST',
     )
