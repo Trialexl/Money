@@ -1,6 +1,8 @@
 import json
 import logging
 import random
+import ssl
+from pathlib import Path
 import time as time_module
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone as datetime_timezone
@@ -555,7 +557,12 @@ class MoexPriceProvider(BasePriceProvider):
             write=self.read_timeout,
             pool=self.connect_timeout,
         )
-        with httpx.Client(proxy=self.proxy or None, timeout=timeout) as client:
+        verify = True
+        if urlparse.urlsplit(url).hostname == 'iss.moex.com':
+            # Only ISS accepts the extra root from gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt.
+            verify = ssl.create_default_context()
+            verify.load_verify_locations(cafile=str(Path(__file__).with_name('moex_root.crt')))
+        with httpx.Client(proxy=self.proxy or None, timeout=timeout, verify=verify) as client:
             response = client.get(url, headers=headers)
             response.raise_for_status()
             return response.json()
